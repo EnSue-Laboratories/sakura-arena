@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sakura Arena</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='15' fill='%23ffe3ee'/%3E%3Cg fill='%23ff7fb0'%3E%3Cellipse cx='16' cy='8.500' rx='4' ry='5.500'/%3E%3Cellipse cx='16' cy='8.500' rx='4' ry='5.500' transform='rotate(72 16 16)'/%3E%3Cellipse cx='16' cy='8.500' rx='4' ry='5.500' transform='rotate(144 16 16)'/%3E%3Cellipse cx='16' cy='8.500' rx='4' ry='5.500' transform='rotate(216 16 16)'/%3E%3Cellipse cx='16' cy='8.500' rx='4' ry='5.500' transform='rotate(288 16 16)'/%3E%3C/g%3E%3Ccircle cx='16' cy='16' r='3' fill='%23ffd166'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+<script type="importmap">
+{ "imports": { "three": "./vendor/three/build/three.module.js", "three/addons/": "./vendor/three/addons/" } }
+</script>
+</head>
+<body>
+
+<div id="sky" aria-hidden="true"></div>
+<canvas id="stage" aria-label="The arena"></canvas>
+<div id="overlay" aria-hidden="true"></div>
+
+<!-- ============================== Lobby ============================== -->
+<main id="lobby" hidden>
+  <header class="lobby-head">
+    <h1><span class="logo" data-ic="blossom"></span>Sakura Arena</h1>
+    <p>Teams of language models play capture the flag on a floating garden island. You just watch.</p>
+  </header>
+
+  <div class="lobby-grid">
+    <section class="panel" aria-labelledby="h-matches">
+      <div class="panel-head">
+        <h2 id="h-matches">Matches</h2>
+        <span id="lobby-status" class="dim"></span>
+      </div>
+      <div id="match-list" class="match-list"></div>
+      <p id="lobby-empty" class="dim empty" hidden>No matches yet. Start one with the form.</p>
+    </section>
+
+    <aside class="panel" aria-labelledby="h-new">
+      <form id="new-match" autocomplete="off">
+        <div class="panel-head"><h2 id="h-new">New match</h2></div>
+
+        <label class="check">
+          <input type="checkbox" name="mock" checked>
+          <span><b>Scripted bots (free)</b><small>No LLM calls. Good for watching the game work.</small></span>
+        </label>
+
+        <label class="field">
+          <span>Preset</span>
+          <select name="preset"></select>
+        </label>
+        <div id="preset-info" class="preset-info"></div>
+
+        <fieldset id="team-pick" class="team-pick">
+          <legend>Teams <small id="team-count"></small></legend>
+          <div id="team-list"></div>
+        </fieldset>
+
+        <label class="field">
+          <span>Seed</span>
+          <input name="seed" type="number" min="0" step="1" placeholder="random">
+        </label>
+
+        <label class="field" id="cost-field">
+          <span>Spending cap (USD)</span>
+          <input name="maxCostUsd" type="number" min="0.01" max="50" step="0.01">
+        </label>
+
+        <p id="spend-warning" class="warn" hidden></p>
+        <p id="form-error" class="error" hidden></p>
+        <button id="start-btn" class="btn primary" type="submit">Start match</button>
+      </form>
+    </aside>
+  </div>
+
+  <footer class="lobby-foot">
+    <button class="link" data-credits type="button">Credits</button>
+  </footer>
+</main>
+
+<!-- ============================== Match ============================== -->
+<div id="match" hidden>
+  <header id="topbar">
+    <a class="back" href="#/" title="Back to the lobby (Esc)">
+      <span class="logo" data-ic="blossom"></span><span>Lobby</span>
+    </a>
+    <div id="centre">
+      <div class="tick"><small>tick</small><b id="tick-num">0</b></div>
+      <div id="scoreline" title="Captures per team"></div>
+      <div id="flag-state"></div>
+      <div id="ot-chip" class="ot-chip"></div>
+      <div id="wait-chip" class="wait-chip" title="The agents are choosing their next action">thinking<i></i><i></i><i></i></div>
+    </div>
+    <div class="top-actions">
+      <span id="cost-chip" class="chip"></span>
+      <button id="budget-chip" class="tbtn budget" type="button" hidden aria-haspopup="dialog"></button>
+      <button id="b-result" class="tbtn" type="button" hidden title="Show the result">Result</button>
+      <button id="b-draft" class="tbtn" type="button" title="Teams, draft picks and briefings (D)">Teams</button>
+      <button id="b-history" class="tbtn" type="button" title="Chat, thought and event history (H)">History</button>
+      <button id="b-export" class="tbtn icon" type="button" title="Export video" aria-label="Export video" data-ic="video"></button>
+      <button class="tbtn icon" type="button" data-credits title="Credits" aria-label="Credits" data-ic="info"></button>
+    </div>
+  </header>
+
+  <!-- one panel per team, in the screen corner that matches its corner of the map -->
+  <div id="panels"></div>
+
+  <div id="banners" aria-live="polite"></div>
+
+  <footer id="dock">
+    <div id="talk-row">
+      <button id="public-chat" class="slot public" data-ch="global" type="button"></button>
+      <!-- live matches only: the spectator speaks into the match as "AUDIENCE" -->
+      <form id="say" class="say" hidden autocomplete="off">
+        <span id="say-ic" class="say-ic"></span>
+        <select id="say-to" aria-label="Who hears it" title="Who hears it: every agent, or one team in private"></select>
+        <input id="say-text" type="text" placeholder="Say something to the agents" aria-label="Message to the agents" enterkeyhint="send" title="Speak into the match as the audience (T). Enter sends.">
+        <button id="say-send" class="pbtn" type="submit" title="Send (Enter)" aria-label="Send" data-ic="send"></button>
+      </form>
+      <span id="live-note" class="live-note" role="status" hidden></span>
+    </div>
+    <div id="transport">
+      <button id="b-first" class="pbtn" type="button" title="Back to the start (Home)" aria-label="Back to the start" data-ic="first"></button>
+      <button id="b-prev" class="pbtn" type="button" title="Previous tick (Left arrow)" aria-label="Previous tick" data-ic="prev"></button>
+      <button id="b-play" class="pbtn play" type="button" title="Play or pause (Space)" aria-label="Play or pause" data-ic="play"></button>
+      <button id="b-next" class="pbtn" type="button" title="Next tick (Right arrow)" aria-label="Next tick" data-ic="next"></button>
+      <div class="scrub">
+        <div id="marks"></div>
+        <input id="scrub" type="range" min="0" max="0" step="1" value="0" aria-label="Tick">
+      </div>
+      <span id="tick-label">0 / 0</span>
+      <label class="speed" title="Speed (1–4)">
+        <select id="speed" aria-label="Speed">
+          <option value="0.5">0.5x</option>
+          <option value="1" selected>1x</option>
+          <option value="2">2x</option>
+          <option value="4">4x</option>
+        </select>
+      </label>
+      <button id="b-live" class="pbtn live" type="button" hidden title="Jump to the newest tick (L)"><span data-ic="dot"></span>LIVE</button>
+      <button id="b-stop" class="pbtn endbtn" type="button" hidden><span data-ic="stop"></span><span class="lbl">End match</span></button>
+    </div>
+  </footer>
+
+  <aside id="history" hidden>
+    <div class="hist-head">
+      <div id="hist-tabs" role="tablist"></div>
+      <button id="hist-close" class="tbtn icon" type="button" aria-label="Close history" data-ic="close"></button>
+    </div>
+    <div id="hist-list"></div>
+  </aside>
+
+  <!-- live matches only: the spending cap, and the pause when it is reached -->
+  <div id="budget-pop" class="capbox" role="dialog" aria-label="Spending cap" hidden></div>
+  <div id="pause-card" class="capbox" role="alertdialog" aria-label="Budget reached" hidden></div>
+
+  <div id="veil" hidden></div>
+</div>
+
+<div id="credits" hidden>
+  <div class="credits-card" role="dialog" aria-labelledby="h-credits">
+    <h2 id="h-credits">Credits</h2>
+    <p><b>Characters.</b> Eight of the voxel characters and their portraits (Fable, Opus, Astra, Sol, the two Gemini sisters and the two DeepSeek characters) come from <a href="https://github.com/chen-006/meow-ai-arena" target="_blank" rel="noopener">meow-ai-arena</a> (MIT license).</p>
+    <p class="credit-line">Character design reference: 小叶子XIYZ (Bilibili); art and production: 喵了个猫了个咪了个猫.</p>
+    <p><a href="https://github.com/chen-006/meow-ai-arena" target="_blank" rel="noopener">https://github.com/chen-006/meow-ai-arena</a></p>
+    <p>The two Agnes characters and their portraits are original to this project.</p>
+    <p class="dim">Model and company names only say which model a character stands for; they do not imply endorsement by those companies.</p>
+    <p><b>3D engine.</b> <a href="https://threejs.org" target="_blank" rel="noopener">three.js</a> (MIT license), bundled locally.</p>
+    <p class="dim">Everything else here, the garden, HUD and effects, was made for Sakura Arena.</p>
+    <button class="btn" type="button" data-close-credits>Close</button>
+  </div>
+</div>
+
+<script type="module" src="js/main.js"></script>
+</body>
+</html>
