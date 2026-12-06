@@ -111,6 +111,10 @@ All numbers live in `DEFAULT_CONFIG` in `src/config.ts`; the rules text sent to 
 | `viewer/` | The spectator page. |
 | `test/` | Rule tests (`npm test`). |
 
+## License
+
+The code is released under the [MIT license](LICENSE). Bundled third-party material keeps its own terms: the character models and portraits in `viewer/assets/` (see [viewer/assets/CREDITS.md](viewer/assets/CREDITS.md)) and three.js in `viewer/vendor/three/`.
+
 ## Credits
 
 The voxel characters and portraits used by the viewer come from [chen-006/meow-ai-arena](https://github.com/chen-006/meow-ai-arena), MIT license. Character design reference: 小叶子XIYZ (Bilibili); art and production: 喵了个猫了个咪了个猫. Model and company names belong to their owners and only indicate which model a character stands for.

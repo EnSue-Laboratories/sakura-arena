@@ -2,6 +2,7 @@
   "name": "lava-arena",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "description": "2v2 agent-vs-agent arena game played by LLMs over OpenRouter",
   "engines": {
