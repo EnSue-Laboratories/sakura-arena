@@ -37,6 +37,7 @@ function layout() {
   const w = window.innerWidth, h = window.innerHeight;
   const top = rect('#topbar'), dock = rect('#dock');
   world.setInsets({ top: top.bottom + 6, bottom: h - dock.top + 6, left: dock.left - 6, right: w - dock.right - 6 });
+  hud.fitPanels();
 }
 
 async function route() {

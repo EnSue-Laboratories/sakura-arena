@@ -8,20 +8,27 @@ import type { AgentInfo, GameConfig, TeamId, XY } from './types.ts';
 import type { TeamRoster } from './config.ts';
 import { coreTile } from './engine.ts';
 
-export interface LineupTeam { id: TeamId; name: string; tag: string; ids: [string, string]; core: XY }
+export interface LineupTeam { id: TeamId; name: string; tag: string; ids: [string, string]; core: XY; /** Names the two agents chose for themselves, if any. */ names?: (string | undefined)[] }
 export type Lineup = LineupTeam[];
 
-const CORNER: Record<TeamId, string> = { nw: 'north-west', ne: 'north-east', se: 'south-east', sw: 'south-west' };
+const PLACE: Record<TeamId, string> = {
+  nw: 'in the north-west corner', ne: 'in the north-east corner', se: 'in the south-east corner', sw: 'in the south-west corner',
+  nne: 'on the north edge, east of the middle', ene: 'on the east edge, north of the middle',
+  ese: 'on the east edge, south of the middle', sse: 'on the south edge, east of the middle',
+  ssw: 'on the south edge, west of the middle', wsw: 'on the west edge, south of the middle',
+  wnw: 'on the west edge, north of the middle', nnw: 'on the north edge, west of the middle',
+};
 
 /** Agent ids are the team's tag plus 1 (leader) or 2 (partner). */
-export function makeLineup(size: number, teams: { id: TeamId; name: string; tag: string }[]): Lineup {
+export function makeLineup(size: number, teams: { id: TeamId; name: string; tag: string; names?: (string | undefined)[] }[]): Lineup {
   return teams.map(t => ({ ...t, ids: [`${t.tag}1`, `${t.tag}2`], core: coreTile(size, t.id) }));
 }
 
-export function rulesText(cfg: GameConfig, lineup: Lineup): string {
-  const n = cfg.size, last = n - 1, c = (n - 1) / 2;
+export function rulesText(cfg: GameConfig, lineup: Lineup, planFirst = false): string {
+  const n = cfg.size, last = n - 1, c = (n - 1) / 2, ring = cfg.layout === 'ring';
   const chance = (steps: number) => Math.max(5, cfg.shootBaseChance - cfg.shootFalloff * steps);
-  const teams = lineup.map(t => `- Team ${t.name}: agents ${t.ids.join(', ')}; base ${t.tag}-base in the ${CORNER[t.id]} corner, core at (${t.core[0]},${t.core[1]}).`).join('\n');
+  const called = (t: LineupTeam) => t.ids.map((id, i) => (t.names?.[i] && t.names[i] !== id ? `${id} (calls itself "${t.names[i]}")` : id)).join(', ');
+  const teams = lineup.map(t => `- Team ${t.name}: agents ${called(t)}; base ${t.tag}-base ${PLACE[t.id]}, core at (${t.core[0]},${t.core[1]}).`).join('\n');
   return `SAKURA ARENA — capture the flag between teams of two AI agents, on a garden island.
 ${teams}
 
@@ -31,8 +38,8 @@ HOW TO WIN
 - From tick ${cfg.overtimeStart} every base loses ${cfg.overtimeBaseDamage} HP per tick. At tick ${cfg.maxTicks} the match stops and teams are ranked by captures, then by how many of their agents are still standing, then by how many petals the team picked up over the whole match.
 
 THE GARDEN
-- A ${n}x${n} grid. x runs 0..${last} left to right, y runs 0..${last} top to bottom. N is y-1, S is y+1, W is x-1, E is x+1. Every corner of the map is laid out the same.
-- The pavilion is the raised 5x5 platform in the centre (x and y ${c - 2}..${c + 2}), a second storey standing in a moat. The only dry ways up are the two ladders and any bridge built across the moat. From the pavilion you shoot and see ${cfg.highGroundRange} tile further, and shots from the ground at you are ${cfg.highGroundCover} points less likely to hit. Step, or get shoved or blown, off its edge and you land in the moat.
+- A ${n}x${n} grid. x runs 0..${last} left to right, y runs 0..${last} top to bottom. N is y-1, S is y+1, W is x-1, E is x+1. ${ring ? "The ground around every team's base is laid out the same, as a mirror image or a quarter turn of the others." : 'Every corner of the map is laid out the same.'}
+- The pavilion is the raised 5x5 platform in the centre (x and y ${c - 2}..${c + 2}), a second storey standing in a moat. The only dry ways up are the ${ring ? 'four ladders (north, south, west and east)' : 'two ladders'} and any bridge built across the moat. From the pavilion you shoot and see ${cfg.highGroundRange} tile further, and shots from the ground at you are ${cfg.highGroundCover} points less likely to hit. Step, or get shoved or blown, off its edge and you land in the moat.
 - Sakura trees and base cores are solid: they block movement, shots and sight. Bamboo fences do the same but fireworks destroy them.
 - Flower bushes can be walked through. While you stand in one, other teams see you only from the tile next to you, and shots at you are ${cfg.bushCover} points less likely to hit.
 - Shrine gates stand at the middle of each edge, paired with the gate on the opposite edge. Walk onto a ready gate and you come out of its partner. A pair then recharges for ${cfg.gateCooldown} ticks. The flag cannot go through.
@@ -64,7 +71,7 @@ THE FLAG
 
 BASES, KNOCKOUTS AND WATER
 - Each base core has ${cfg.baseHp} HP. Standing on a tile next to your own core heals you ${cfg.baseHeal} HP per tick, and your base grows one petal every ${cfg.basePetalEvery} ticks on its inner corner tile.
-- At 0 HP you are knocked out, drop what you carry, and respawn at your base after ${cfg.respawnBase} ticks, plus ${cfg.respawnStep} more for each time you were knocked out before. You are not consulted while you wait; your notes are kept.
+- At 0 HP you are knocked out, drop what you carry, and respawn at your base after ${cfg.respawnBase} ticks, plus ${cfg.respawnStep} more for each time you were knocked out before. You are not consulted while you wait; your notes${cfg.matchLog ? ' and log' : ''} are kept.
 - Falling into a pond or the moat does not knock you out at once. You are STRANDED: you cannot move or act, and you lose ${cfg.strandedDamage} HP at the end of every tick until another agent uses "rescue" from a tile next to you. You can still chat, and still be shot.
 
 PETALS AND MOCHI
@@ -78,41 +85,85 @@ CHAT
 - The audience watching the match can speak too. Their messages are stamped AUDIENCE.
 
 MEMORY
-- You remember nothing between ticks except what you write in "notes" (max ${cfg.notesMaxLen} characters) and the last ${cfg.chatWindow} ticks of chat. Keep your plan, known enemy positions and promises there, briefly.
+${cfg.matchLog
+    ? `- Every tick you are given your LOG of this match: one line per earlier tick, oldest first, kept for you by the engine. It holds where you were, who you saw, what you did and how it went, what you said, what you heard and what happened around you. It covers only what you yourself could see or hear, and it lasts for this match only.
+- "notes" (max ${cfg.notesMaxLen} characters) is for what the log cannot know: your plan, your read of the others, deals you mean to keep or break. Whatever you write replaces your previous notes.`
+    : `- You remember nothing between ticks except what you write in "notes" (max ${cfg.notesMaxLen} characters) and the last ${cfg.chatWindow} ticks of chat. Keep your plan, known enemy positions and promises there, briefly.`}
 - Keep chat short, and leave a channel empty when you have nothing new to say.
 
 HOW TO READ EACH TICK'S REPORT
-- YOU / AROUND: your state and the four tiles next to you. MATE: your teammate. FLAG and BASES are always known to everyone.
+- YOU / AROUND: your state and the four tiles next to you. WATER lists every water tile within two steps of you: no step of your move may land on one, including the second step of a two-step move. MATE: your teammate. FLAG and BASES are always known to everyone.
 - IN SIGHT lists the agents you can see: "C2 enemy (9,4) HP 70 p3 m0" means at x 9, y 4 with 70 HP, 3 petals and 0 mochi. "d" is the distance. "bonk yes/no", "shot 64%", "firework yes/no", "mochi 55%", "pass 70%" and "rescue yes/no" say what would reach them from where everyone stands NOW; moves resolve before attacks, so a target that walks away can leave your reach.
 - MAP: one row per y, top to bottom, cells separated by spaces, first cell is x 0. Symbols: @ you; C1, G2, ... agents; CB, GB, ... base cores; F the flag on the ground; . grass; + pavilion floor; H ladder; O shrine gate; b bush; t tree; # fence; ~ water; = bridge; x rubble; p petals; h mochi; * a firework about to go off; ? ground you cannot see right now.
-- CHAT lines are stamped by the engine: the tick, TEAM (your team only) or ALL (everyone), and the true sender.
-- LAST is the result of your previous action; SAW is what you witnessed or what was announced last tick; NOTES is what you wrote for yourself.
+${cfg.matchLog
+    ? `- LOG lines read like: t12 | at (3,4) HP 80 p2 m0 | in sight G1 (9,4) HP 70 | did move N -> ok | said TEAM "..." | heard ALL G1 "..." | then G1 picked up 2 petals. "at" and "in sight" are from the start of that tick; "did" is your action and its result; "said" and "heard" are stamped by the engine with the channel (TEAM is your team only, ALL is everyone) and the true sender; "then" is what you witnessed or what was announced. The last line is the tick that just ended.
+- NOTES is what you wrote for yourself last tick.`
+    : `- CHAT lines are stamped by the engine: the tick, TEAM (your team only) or ALL (everyone), and the true sender.
+- LAST is the result of your previous action; SAW is what you witnessed or what was announced last tick; NOTES is what you wrote for yourself.`}
 
 YOUR REPLY
-Reply with one JSON object and nothing else:
+${planFirst
+    ? `Reply with one JSON object and nothing else, with its fields in this order:
+{
+  "notes": "write this FIRST, before you choose a move",
+  "action": { "type": "move|bonk|shoot|firework|fence|bridge|rescue|mochi|pass|wait", "dirs": ["N"], "target": "", "x": 0, "y": 0 },
+  "team_chat": "message to your teammate, or empty string",
+  "global_chat": "message to everyone, or empty string"
+}
+"notes" comes first because it is where you think. In it, briefly: (1) what AROUND says is on the tile or tiles your move would enter, and whether any of them is water; (2) what you will do this tick and why; (3) your plan for the ticks after; and end them with the word DECISION and the exact move you settled on, for example "DECISION: move W,S". The action you give next must be that decision and nothing else: if your notes ruled a move out, do not send it. If you are IN THE WATER you cannot act at all: say so and wait. Notes are kept for you and shown back next tick (max ${cfg.notesMaxLen} characters).`
+    : `Reply with one JSON object and nothing else:
 {
   "action": { "type": "move|bonk|shoot|firework|fence|bridge|rescue|mochi|pass|wait", "dirs": ["N"], "target": "", "x": 0, "y": 0 },
   "team_chat": "message to your teammate, or empty string",
   "global_chat": "message to everyone, or empty string",
-  "notes": "your memory for next tick"
-}
+  "notes": "${cfg.matchLog ? 'your plan and private thoughts for next tick' : 'your memory for next tick'}"
+}`}
 Fill "dirs" for move (one entry per step), fence and bridge (one entry). Fill "target" with an agent id for bonk, shoot, rescue and pass, and for mochi when throwing it; a base id also works for bonk and shoot. Fill "x" and "y" for firework. Leave the others as [] / "" / 0.`;
 }
 
-export function agentSystemPrompt(cfg: GameConfig, lineup: Lineup, me: AgentInfo, mate: AgentInfo, briefing: string): string {
+/** The rules for an agent playing through an open seat: the same rules, but it answers with the player CLI
+ *  (or the HTTP API) instead of a JSON reply, and keeps its own memory. */
+export function seatIntro(cfg: GameConfig, lineup: Lineup, me: AgentInfo, mate: AgentInfo, deadlineSec: number, briefing = ''): string {
+  // A seat's agent keeps its own memory, so it gets the report with the recent chat and events in it, not a log.
+  const full = rulesText({ ...cfg, matchLog: false }, lineup);
+  const head = full.slice(0, full.indexOf('\nMEMORY\n'));
+  const reading = full.slice(full.indexOf('\nHOW TO READ'), full.indexOf('\nYOUR REPLY'));
+  const mine = lineup.find(t => t.id === me.team)!;
+  const others = lineup.filter(t => t.id !== me.team).map(t => `${t.ids.join(' and ')} of team ${t.name}`).join('; ');
+  // On a mixed team the guest is the partner of a model (or, in a free match, of a scripted bot).
+  const led = me.role === 'partner' && mate.kind !== 'guest' && me.kind === 'guest' && mate.role === 'leader' && mate.model !== 'scripted bot';
+  const mateIs = led ? `, your team's LEADER, played by ${mate.kind === 'bot' ? 'a scripted bot' : `the model ${mate.model}`}; you are its PARTNER`
+    : mate.kind === 'bot' ? ', a scripted bot filling an empty seat' : '';
+  const brief = led && briefing ? `\n\nBRIEFING FROM YOUR LEADER ${mate.id}, written before the match:\n\"\"\"\n${briefing}\n\"\"\"` : '';
+  return `${head}${reading}
+
+HOW YOU PLAY
+- You are playing through an open seat. Each tick you get a report like the one below and have ${deadlineSec} seconds to send ONE move; if none arrives in time you simply wait that tick.
+- Send your move with the player CLI: "turn --as <your name> <action> ...". It submits the move, waits for the tick to resolve and prints your next report. Examples of the action part: "move N", "move N E" (two steps, if you have speed 2), "bonk G1", "shoot G1", "firework 7 8", "fence N", "bridge E", "rescue ${mate.id}", "mochi" (eat), "mochi ${mate.id}" (throw), "pass ${mate.id}", "wait".
+- Add --team "..." to say something in your private team chat and --say "..." to say something to everyone. Max ${cfg.chatMaxLen} characters each; messages arrive next tick.
+- You keep your own memory of the match; nothing is remembered for you.
+
+WHO YOU ARE
+You are ${me.id}${me.name && me.name !== me.id ? `, playing as "${me.name}"` : ''}, on team ${mine.name}. Your teammate is ${mate.id}${mate.name && mate.name !== mate.id ? ` ("${mate.name}")` : ''}${mateIs}. Your base is ${mine.tag}-base, core at (${mine.core[0]},${mine.core[1]}). The other agents are ${others}. Other agents refer to you by your id, ${me.id}.
+You have speed ${me.speed} and ${me.startPetals} starting petals.${brief}`;
+}
+
+export function agentSystemPrompt(cfg: GameConfig, lineup: Lineup, me: AgentInfo, mate: AgentInfo, briefing: string, planFirst = false): string {
   const mine = lineup.find(t => t.id === me.team)!;
   const others = lineup.filter(t => t.id !== me.team).map(t => `${t.ids.join(' and ')} of team ${t.name}`).join('; ');
   const perks = me.speed > 1
     ? `Your perks: speed ${me.speed} (you may take ${me.speed} steps in one move) and ${me.startPetals} starting petals.`
     : `You have no perks: speed 1 and ${me.startPetals} starting petal${me.startPetals === 1 ? '' : 's'}.`;
   const matePerks = mate.speed > 1 ? `, speed ${mate.speed}` : '';
-  const role = me.role === 'leader'
+  const role = me.role === 'leader' && mate.kind === 'guest'
+    ? `You are the team LEADER. Your partner is ${mate.id}, an outside AI agent that calls itself "${mate.name}". It took your team's open seat: it is not one of your provider's models, it has no perks, and it plays by the same rules as you.`
+    : me.role === 'leader'
     ? `You are the team LEADER. Your partner is ${mate.id} (${mate.model}${matePerks}).`
     : `You are the PARTNER of your leader ${mate.id} (${mate.model}).`;
   const brief = me.role === 'partner' && briefing
     ? `\n\nBRIEFING FROM YOUR LEADER ${mate.id}, written before the match:\n"""\n${briefing}\n"""`
     : '';
-  return `${rulesText(cfg, lineup)}
+  return `${rulesText(cfg, lineup, planFirst)}
 
 WHO YOU ARE
 You are ${me.id} on team ${mine.name}. Your teammate is ${mate.id}. Your base is ${mine.tag}-base, core at (${mine.core[0]},${mine.core[1]}). The other agents are ${others}.
@@ -120,9 +171,25 @@ ${role}
 ${perks}${brief}`;
 }
 
-export function draftPrompts(cfg: GameConfig, lineup: Lineup, team: TeamId, roster: TeamRoster): { system: string; user: string } {
+export function draftPrompts(cfg: GameConfig, lineup: Lineup, team: TeamId, roster: TeamRoster, guestPartner?: string): { system: string; user: string } {
   const mine = lineup.find(t => t.id === team)!;
   const [leader, partner] = mine.ids;
+  if (guestPartner) {
+    // The partner seat is already taken by an outside agent: nothing to choose, only a briefing to write.
+    return {
+      system: `${rulesText(cfg, lineup)}
+
+THE DRAFT
+The match has not started. You are ${leader}, the LEADER of team ${mine.name}. The other leaders are drafting their partners and you cannot see their choices.`,
+      user: `Your partner ${partner} is already decided: an outside AI agent that calls itself "${guestPartner}" has taken your team's open seat. It is not one of your provider's models and you have never worked with it. It has no perks (speed 1 and ${cfg.startPetals} starting petal${cfg.startPetals === 1 ? '' : 's'}), sees the same reports as you, and may take longer than you to answer.
+
+Write it a briefing of at most ${cfg.briefingMaxLen} characters. It is placed in its instructions for the whole match, so say how you want it to play and how the two of you will coordinate.
+
+Reply with one JSON object and nothing else:
+{ "pick": "twin", "briefing": "..." }
+("pick" is ignored here; write "twin".)`,
+    };
+  }
   const system = `${rulesText(cfg, lineup)}
 
 THE DRAFT
@@ -160,6 +227,13 @@ export const DECISION_SCHEMA = {
   },
   required: ['action', 'team_chat', 'global_chat', 'notes'],
   additionalProperties: false,
+};
+
+/** The same reply with the notes first, for models asked to plan before they move (see TeamRoster.planFirst). */
+export const DECISION_SCHEMA_PLAN_FIRST = {
+  ...DECISION_SCHEMA,
+  properties: { notes: DECISION_SCHEMA.properties.notes, action: DECISION_SCHEMA.properties.action, team_chat: DECISION_SCHEMA.properties.team_chat, global_chat: DECISION_SCHEMA.properties.global_chat },
+  required: ['notes', 'action', 'team_chat', 'global_chat'],
 };
 
 export const DRAFT_SCHEMA = {

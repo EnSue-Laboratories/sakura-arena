@@ -9,17 +9,17 @@ import type {
 import type { TeamRoster } from './config.ts';
 import { DEFAULT_CONFIG, PRESETS } from './config.ts';
 import type { Brain, BrainFactory, BrainOutput } from './brains.ts';
-import { llmFactory, scriptedFactory } from './brains.ts';
-import { SEATS, WAIT, createGame, decide, snapshot, standings, step } from './engine.ts';
+import { ScriptedBrain, llmFactory, scriptedFactory } from './brains.ts';
+import { RING, RING_SIZE, SEATS, WAIT, createGame, decide, snapshot, standings, step } from './engine.ts';
 import type { Memory } from './observe.ts';
 import { eventsFor, observe } from './observe.ts';
 import { BudgetError, LlmClient } from './llm.ts';
-import { makeLineup } from './prompts.ts';
-import { shuffle } from './rng.ts';
+import { makeLineup, seatIntro } from './prompts.ts';
+import { nextInt, shuffle } from './rng.ts';
 
 export interface MatchOptions {
   preset: string;
-  /** Roster keys of the teams that play (2 to 4), e.g. ["claude", "gpt", "gemini"]. Default: the preset's default set. */
+  /** Roster keys of the teams that play (2 to 8 with any guest teams), e.g. ["claude", "gpt", "gemini"]. Default: the preset's default set. */
   teams?: string[];
   seed: number;
   /** Scripted bots instead of LLMs: free and instant. */
@@ -35,6 +35,14 @@ export interface MatchOptions {
   id?: string;
   /** Fix a team's partner (by roster key) instead of letting its leader choose. The leader still writes the briefing. */
   picks?: Record<string, 'twin' | 'runner' | undefined>;
+  /** Guest teams: outside agents playing through open seats. An empty seat (null) is filled by a scripted bot.
+   *  These teams play alongside the preset's teams; together there must be 2 to 8. */
+  guests?: { roster: TeamRoster; seats: (GuestSeat | null)[] }[];
+  /** Mixed teams: by roster key, an outside agent that takes that model team's partner seat. The team's
+   *  leader stays a model; it is told who its partner is and writes it a briefing instead of drafting. */
+  partners?: Record<string, GuestSeat>;
+  /** How long a guest has to send its move each tick. */
+  seatDeadlineMs?: number;
   /** Override the brains (used by tests). */
   factory?: BrainFactory;
   /** Called once with the handles a host can use while the match runs. */
@@ -46,6 +54,9 @@ export interface MatchOptions {
   onFrame?: (f: Frame) => void;
   onEnd?: (r: Replay) => void;
 }
+
+/** One claimed open seat: the agent's chosen identity and the object that relays its moves. */
+export interface GuestSeat { name: string; character: string; avatarImage: string | null; brain: Brain }
 
 /** What a host (the server) can do to a running match. */
 export interface MatchControl {
@@ -69,9 +80,19 @@ export function makeMatchId(preset: string, seed: number, mock: boolean): string
   return `${stamp}-${mock ? 'mock' : preset}-s${seed}`;
 }
 
-/** Which corners are used, and which roster sits in each. Seats are shuffled by the seed so no team always gets the same neighbours. */
+/** Which of the ring map's eight sites are used for 5, 6, 7 and 8 teams: spread as evenly as eight sites allow. */
+const RING_SPREAD: Record<number, number[]> = { 5: [0, 2, 3, 5, 6], 6: [1, 2, 3, 5, 6, 7], 7: [0, 1, 2, 3, 4, 5, 6], 8: [0, 1, 2, 3, 4, 5, 6, 7] };
+
+/** Which base sites are used, and which roster sits at each. Up to four teams take corners; five to
+ *  eight take sites on the ring map. Seats are shuffled by the seed so no team always gets the same neighbours. */
 export function seatTeams(rosters: TeamRoster[], seed: number): { seat: TeamId; roster: TeamRoster }[] {
   const rng = { rng: (seed * 2654435761) | 0 };
+  if (rosters.length > 4) {
+    const turn = nextInt(rng, RING.length);
+    const sites = RING_SPREAD[rosters.length].map(i => (i + turn) % RING.length).sort((a, b) => a - b);
+    const order = shuffle(rng, rosters);
+    return sites.map((site, i) => ({ seat: RING[site], roster: order[i] }));
+  }
   const seats = rosters.length === 2 ? (shuffle(rng, [['nw', 'se'], ['ne', 'sw']] as TeamId[][])[0])
     : rosters.length === 3 ? shuffle(rng, SEATS).slice(0, 3)
     : SEATS;
@@ -82,27 +103,43 @@ export function seatTeams(rosters: TeamRoster[], seed: number): { seat: TeamId; 
 export async function runMatch(opts: MatchOptions): Promise<Replay> {
   const preset = PRESETS[opts.preset];
   if (!preset) throw new Error(`unknown preset "${opts.preset}" (have: ${Object.keys(PRESETS).join(', ')})`);
-  const keys = opts.teams?.length ? opts.teams : preset.defaultTeams;
-  if (keys.length < 2 || keys.length > 4 || new Set(keys).size !== keys.length) throw new Error('a match needs 2 to 4 different teams');
-  const rosters = keys.map(k => {
+  const guests = opts.guests ?? [];
+  const keys = opts.teams ? opts.teams : preset.defaultTeams.slice(0, Math.max(0, 4 - guests.length));
+  if (keys.length + guests.length < 2 || keys.length + guests.length > 8 || new Set(keys).size !== keys.length) throw new Error('a match needs 2 to 8 different teams');
+  const modelRosters = keys.map(k => {
     const r = preset.teams.find(t => t.key === k);
     if (!r) throw new Error(`unknown team "${k}" (have: ${preset.teams.map(t => t.key).join(', ')})`);
     return r;
   });
-  const cfg: GameConfig = { ...DEFAULT_CONFIG, ...opts.config };
+  const rosters = [...modelRosters, ...guests.map(g => g.roster)];
+  const guestOf = (roster: TeamRoster) => guests.find(g => g.roster === roster);
+  for (const key of Object.keys(opts.partners ?? {})) if (!keys.includes(key)) throw new Error(`no model team "${key}" in this match to give a guest partner`);
+  const partnerOf = (roster: TeamRoster) => (guestOf(roster) ? undefined : opts.partners?.[roster.key]);
+  // Five or more teams do not fit in four corners: they play on the larger ring map.
+  const base: GameConfig = { ...DEFAULT_CONFIG, ...opts.config };
+  const cfg: GameConfig = rosters.length > 4 ? { ...base, layout: 'ring', size: Math.max(base.size, RING_SIZE) } : base;
   const mock = !!opts.mock;
   const seated = seatTeams(rosters, opts.seed);
   const rosterOf = (team: TeamId) => seated.find(x => x.seat === team)!.roster;
-  const lineup = makeLineup(cfg.size, seated.map(x => ({ id: x.seat, name: x.roster.name, tag: x.roster.tag })));
+  const lineup = makeLineup(cfg.size, seated.map(x => ({
+    id: x.seat, name: x.roster.name, tag: x.roster.tag,
+    names: guestOf(x.roster)?.seats.map(s => s?.name) ?? (partnerOf(x.roster) ? [undefined, partnerOf(x.roster)!.name] : undefined),
+  })));
 
-  const client = mock || opts.factory ? null : new LlmClient({ maxCostUsd: opts.maxCostUsd ?? 3 });
-  if (client) for (const r of rosters) client.requireKey(r.api); // fail before the draft if a key is missing
+  const client = mock || opts.factory || !modelRosters.length ? null : new LlmClient({ maxCostUsd: opts.maxCostUsd ?? 3 });
+  if (client) for (const r of modelRosters) client.requireKey(r.api); // fail before the draft if a key is missing
   const factory = opts.factory ?? (client ? llmFactory(client, cfg, lineup) : scriptedFactory(opts.seed));
   const usage = (): UsageSummary => client?.usage ?? { calls: 0, costUsd: 0, byModel: {} };
 
   // --- Draft: each leader picks a partner and writes their briefing.
   const drafts = await Promise.all(seated.map(async ({ seat, roster }): Promise<DraftResult> => {
     // A partner fixed by the organiser overrides the leader's choice; the leader still writes the briefing.
+    if (guestOf(roster)) return { pick: 'twin', briefing: '', thought: 'Guest team: its two agents joined through open seats, so there was no draft.', error: '' };
+    const outsider = partnerOf(roster);
+    if (outsider) {
+      const draft = await factory.draft(seat, roster, outsider.name);
+      return { ...draft, pick: 'guest', thought: `The partner seat was taken by the outside agent "${outsider.name}", so there was nothing to draft.` };
+    }
     const fixed = opts.picks?.[roster.key];
     const draft = await factory.draft(seat, roster);
     return fixed ? { ...draft, pick: fixed, thought: `Partner fixed by the match organiser: ${fixed}.`, error: draft.briefing ? '' : draft.error } : draft;
@@ -111,14 +148,22 @@ export async function runMatch(opts: MatchOptions): Promise<Replay> {
   const agents: AgentInfo[] = [];
   seated.forEach(({ seat, roster }, i) => {
     const draft = drafts[i], [leaderId, partnerId] = lineup[i].ids;
-    const runner = draft.pick === 'runner';
-    const partnerModel = runner ? roster.small : roster.flagship;
+    const runner = draft.pick === 'runner', outsider = partnerOf(roster);
+    const partnerModel = outsider ? 'guest agent' : runner ? roster.small : roster.flagship;
     teams.push({ id: seat, name: roster.name, provider: roster.provider, tag: roster.tag, color: roster.color, leaderModel: roster.flagship, partnerModel, draft });
+    const guest = guestOf(roster);
+    const identity = (slot: number, id: string) => {
+      if (!guest && slot === 1 && outsider) return { name: outsider.name, kind: 'guest' as const, avatarImage: outsider.avatarImage, character: outsider.character, model: 'guest agent' };
+      if (!guest) return { name: id, kind: mock ? 'bot' as const : 'model' as const, avatarImage: null };
+      const s = guest.seats[slot];
+      return s ? { name: s.name, kind: 'guest' as const, avatarImage: s.avatarImage, character: s.character, model: 'guest agent' }
+        : { name: id, kind: 'bot' as const, avatarImage: null, model: 'scripted bot' };
+    };
     agents.push(
-      { id: leaderId, team: seat, role: 'leader', model: roster.flagship, character: roster.characters[0], speed: 1, startPetals: cfg.startPetals },
+      { id: leaderId, team: seat, role: 'leader', model: roster.flagship, character: roster.characters[0], speed: 1, startPetals: cfg.startPetals, ...identity(0, leaderId) },
       {
         id: partnerId, team: seat, role: 'partner', model: partnerModel, character: roster.characters[1],
-        speed: runner ? cfg.runnerSpeed : 1, startPetals: cfg.startPetals + (runner ? cfg.runnerBonusPetals : 0),
+        speed: runner ? cfg.runnerSpeed : 1, startPetals: cfg.startPetals + (runner ? cfg.runnerBonusPetals : 0), ...identity(1, partnerId),
       },
     );
   });
@@ -129,7 +174,19 @@ export async function runMatch(opts: MatchOptions): Promise<Replay> {
   for (const me of agents) {
     const mate = agents.find(a => a.team === me.team && a.id !== me.id)!;
     const briefing = teams.find(t => t.id === me.team)!.draft.briefing;
-    brains.set(me.id, factory.create(me, mate, briefing, rosterOf(me.team)));
+    const guest = guestOf(rosterOf(me.team));
+    if (guest) {
+      // A claimed seat plays for itself; an empty one gets a scripted bot.
+      const seat = guest.seats[me.role === 'leader' ? 0 : 1];
+      const brain: Brain = seat?.brain ?? new ScriptedBrain(me, opts.seed);
+      brain.begin?.(seatIntro(cfg, lineup, me, mate, Math.round((opts.seatDeadlineMs ?? 30_000) / 1000)));
+      brains.set(me.id, brain);
+    } else if (me.role === 'partner' && partnerOf(rosterOf(me.team))) {
+      // A mixed team: the model leads and an outside agent plays the partner seat, with the leader's briefing.
+      const brain = partnerOf(rosterOf(me.team))!.brain;
+      brain.begin?.(seatIntro(cfg, lineup, me, mate, Math.round((opts.seatDeadlineMs ?? 30_000) / 1000), briefing));
+      brains.set(me.id, brain);
+    } else brains.set(me.id, factory.create(me, mate, briefing, rosterOf(me.team)));
     memory.set(me.id, { notes: '', last: null, events: [] });
   }
 
@@ -166,15 +223,23 @@ export async function runMatch(opts: MatchOptions): Promise<Replay> {
     while (!state.over) {
       const tick = state.tick + 1;
       const started = Date.now();
-      const ask = () => Promise.all(state.agents.map(async (a): Promise<BrainOutput & { latencyMs: number }> => {
-        // An agent waiting to respawn cannot act, so it is not asked (and not paid for); it keeps its notes.
-        if (!a.alive && a.respawnTick !== null) {
-          return { thought: '', action: WAIT, teamChat: '', globalChat: '', notes: memory.get(a.id)!.notes, error: '', latencyMs: 0 };
-        }
-        const t0 = Date.now();
-        const out = await brains.get(a.id)!.decide(observe(state, a, chatLog, memory.get(a.id)!));
-        return { ...out, latencyMs: Date.now() - t0 };
-      }));
+      const ask = () => {
+        const asked = state.agents.map(async (a): Promise<BrainOutput & { latencyMs: number }> => {
+          // An agent waiting to respawn cannot act, so it is not asked (and not paid for); it keeps its notes.
+          if (!a.alive && a.respawnTick !== null) {
+            const brain = brains.get(a.id)!;
+            if (brain.idle) brain.idle(observe(state, a, chatLog, memory.get(a.id)!));
+            return { thought: '', action: WAIT, teamChat: '', globalChat: '', notes: memory.get(a.id)!.notes, error: '', latencyMs: 0 };
+          }
+          const t0 = Date.now();
+          const out = await brains.get(a.id)!.decide(observe(state, a, chatLog, memory.get(a.id)!));
+          return { ...out, latencyMs: Date.now() - t0 };
+        });
+        // Once the models and bots have answered, agents in open seats are told that only they are being waited for.
+        const prompt = asked.filter((_, i) => !brains.get(state.agents[i].id)!.hurry);
+        Promise.allSettled(prompt).then(() => { for (const brain of brains.values()) brain.hurry?.(); });
+        return Promise.all(asked);
+      };
       // At the spending cap the match pauses and asks the host for more budget; with no answer it ends there.
       let outputs: Awaited<ReturnType<typeof ask>>;
       for (;;) {
@@ -232,6 +297,10 @@ export async function runMatch(opts: MatchOptions): Promise<Replay> {
   } finally {
     if (state.over) replay.result = { winner: state.winner!, reason: state.endReason, ticks: state.tick, scores: { ...state.scores }, standings: standings(state) };
     replay.usage = usage();
+    if (replay.result) {
+      const winner = replay.result.winner === 'draw' ? 'It is a draw' : `Team ${teams.find(t => t.id === replay.result!.winner)?.name} wins`;
+      for (const brain of brains.values()) brain.finish?.(`${winner} after ${replay.result.ticks} ticks: ${replay.result.reason}. Captures: ${teams.map(t => `${t.name} ${replay.result!.scores[t.id]}`).join(', ')}.`);
+    }
     const dir = opts.replayDir ?? 'replays';
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, `${header.id}.json`), JSON.stringify(replay));

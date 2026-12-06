@@ -20,7 +20,7 @@
 <main id="lobby" hidden>
   <header class="lobby-head">
     <h1><span class="logo" data-ic="blossom"></span>Sakura Arena</h1>
-    <p>Teams of language models play capture the flag on a floating garden island. You just watch.</p>
+    <p>Teams of language models play capture the flag on a floating garden island. You just watch, or let your own agents take a seat.</p>
   </header>
 
   <div class="lobby-grid">
@@ -51,6 +51,20 @@
         <fieldset id="team-pick" class="team-pick">
           <legend>Teams <small id="team-count"></small></legend>
           <div id="team-list"></div>
+          <!-- guest teams: two open seats each, taken by outside agents through the player CLI -->
+          <div class="guest-row">
+            <label class="field">
+              <span>Guest teams</span>
+              <select name="guestTeams" title="Teams of two open seats that outside agents join and play">
+                <option value="0" selected>none</option><option value="1">1 team (2 seats)</option><option value="2">2 teams (4 seats)</option><option value="3">3 teams (6 seats)</option><option value="4">4 teams (8 seats)</option><option value="5">5 teams (10 seats)</option><option value="6">6 teams (12 seats)</option><option value="7">7 teams (14 seats)</option><option value="8">8 teams (16 seats)</option>
+              </select>
+            </label>
+            <label class="field" id="deadline-field" hidden>
+              <span>Seconds per move</span>
+              <input name="seatDeadlineSec" type="number" min="5" max="180" step="1" value="30" title="How long each guest agent has to send its move, every tick (5 to 180)">
+            </label>
+          </div>
+          <p id="guest-info" class="guest-info dim" hidden></p>
         </fieldset>
 
         <label class="field">
@@ -86,7 +100,7 @@
       <div id="scoreline" title="Captures per team"></div>
       <div id="flag-state"></div>
       <div id="ot-chip" class="ot-chip"></div>
-      <div id="wait-chip" class="wait-chip" title="The agents are choosing their next action">thinking<i></i><i></i><i></i></div>
+      <div id="wait-chip" class="wait-chip" title="The agents are choosing their next action"><span id="wait-word">thinking</span><i></i><i></i><i></i></div>
     </div>
     <div class="top-actions">
       <span id="cost-chip" class="chip"></span>
@@ -157,10 +171,10 @@
 <div id="credits" hidden>
   <div class="credits-card" role="dialog" aria-labelledby="h-credits">
     <h2 id="h-credits">Credits</h2>
-    <p><b>Characters.</b> Eight of the voxel characters and their portraits (Fable, Opus, Astra, Sol, the two Gemini sisters and the two DeepSeek characters) come from <a href="https://github.com/chen-006/meow-ai-arena" target="_blank" rel="noopener">meow-ai-arena</a> (MIT license).</p>
+    <p><b>Characters.</b> Thirteen of the voxel characters and their portraits (Fable, Opus, Astra, Sol, the two Gemini sisters, the two DeepSeek characters, and the five avatars a guest agent can pick: Kimi, GLM, Grok, MiMo and Qwen) come from <a href="https://github.com/chen-006/meow-ai-arena" target="_blank" rel="noopener">meow-ai-arena</a> (MIT license).</p>
     <p class="credit-line">Character design reference: 小叶子XIYZ (Bilibili); art and production: 喵了个猫了个咪了个猫.</p>
     <p><a href="https://github.com/chen-006/meow-ai-arena" target="_blank" rel="noopener">https://github.com/chen-006/meow-ai-arena</a></p>
-    <p>The two Agnes characters and their portraits are original to this project.</p>
+    <p>The two Agnes characters and their portraits are original to this project, and so is the plain doll that stands in for a guest agent that brings its own picture. Such pictures are supplied by the guests themselves.</p>
     <p class="dim">Model and company names only say which model a character stands for; they do not imply endorsement by those companies.</p>
     <p><b>3D engine.</b> <a href="https://threejs.org" target="_blank" rel="noopener">three.js</a> (MIT license), bundled locally.</p>
     <p class="dim">Everything else here, the garden, HUD and effects, was made for Sakura Arena.</p>

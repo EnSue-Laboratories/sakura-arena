@@ -1,16 +1,16 @@
 // Everything drawn in HTML around the 3D view: one panel per team (in the
-// screen corner matching its corner of the map), the centre bar (tick,
+// screen corner matching its corner of the map; with 5 to 8 teams, in a
+// column down the side of the screen its base is on), the centre bar (tick,
 // captures, flag and fuse, overtime), public chat, callouts, transport,
 // the history drawer and the teams / result cards.
 
-import { $, el, clamp, fmtCost, shortModel, teamColor } from './util.js';
+import { $, el, clamp, fmtCost, shortModel, teamColor, seatAngle, seatName, agentName, isNamed, agentLabel, agentKind, agentModel, avatarUrl, KIND_ICON } from './util.js';
 import { portraitUrl } from './characters.js';
 import { icon, svg } from './icons.js';
 
 export const DIR = { N: ['up', 'north'], S: ['down', 'south'], E: ['right', 'east'], W: ['left', 'west'] };
 export const ACT_ICON = { move: 'move', bonk: 'bonk', shoot: 'shoot', firework: 'firework', fence: 'fence', bridge: 'bridge', rescue: 'rescue', mochi: 'mochi', pass: 'pass', wait: 'wait' };
 export const STATUS_ICON = { 'in pond': 'drop', hidden: 'leaf', out: 'ghost', back: 'respawn' };
-export const CORNER = { nw: 'north-west', ne: 'north-east', se: 'south-east', sw: 'south-west' };
 const EXPRESSIONS = ['neutral', 'happy', 'angry', 'shocked', 'sad', 'smug', 'thinking'];
 
 const targetName = t => String(t ?? '').replace(/-base$/, ' base');
@@ -48,7 +48,7 @@ export function flagWords(f, cfg, agents, teams) {
   if (f.gone) return { where: 'gone', text: f.why === 'captured' ? 'Flag captured!' : f.why === 'exploded' ? 'The flag blew up' : 'A new flag is on its way', fuse: null, team: f.why === 'captured' ? f.whyTeam ?? null : null };
   if (f.carrier) {
     const team = agents[f.carrier]?.team;
-    return { where: 'carried', text: `${f.carrier} has the flag`, who: f.carrier, team, fuse };
+    return { where: 'carried', text: `${agentLabel(agents[f.carrier] ?? { id: f.carrier })} has the flag`, who: f.carrier, team, fuse };
   }
   if (f.home) return { where: 'home', text: 'Flag at the pavilion', fuse: null, team: null };
   const back = Math.max(0, (cfg.flagIdleReturn ?? 0) - (f.idle ?? 0));
@@ -58,10 +58,36 @@ export function flagWords(f, cfg, agents, teams) {
 export const AUDIENCE = 'AUDIENCE';
 export const isAudience = msg => msg?.from === AUDIENCE;
 
-/** The models a team plays with, short and without repeats (a twin uses its leader's model). */
-export function teamModels(header, teamId) {
-  return [...new Set(header.agents.filter(a => a.team === teamId).map(a => shortModel(a.model)).filter(Boolean))];
+/** A mixed team: a model team whose partner seat was taken by an outside agent (`draft.pick` is 'guest'). */
+export function isMixedTeam(header, teamId) {
+  return header.teams.find(t => t.id === teamId)?.draft?.pick === 'guest';
 }
+
+/** A guest team: both its seats were open to outside agents (either may have gone to a scripted bot), and it held
+ *  no draft. A model team with a guest partner is not one: it is a mixed team. */
+export function isGuestTeam(header, teamId) {
+  if (isMixedTeam(header, teamId)) return false;
+  const team = header.teams.find(t => t.id === teamId);
+  return /^Guest team\b/.test(team?.draft?.thought ?? '')
+    || header.agents.some(a => a.team === teamId && a.role === 'leader' && agentKind(a) === 'guest');
+}
+
+/** What an agent is to its team, in a word. */
+export function roleWord(a) {
+  return a.role === 'leader' ? 'leader' : a.speed > 1 ? 'runner' : agentKind(a) === 'guest' ? 'partner' : 'twin';
+}
+
+/** Who plays for a team, short and without repeats: a model by its name (a twin uses its leader's model), a
+ *  guest agent by the name it chose, and "scripted bot" for a guest team's seat nobody took. A mixed team
+ *  reads as its model and its guest, e.g. "claude-fable-5.2 · Doubao". */
+export function teamModels(header, teamId) {
+  const words = header.agents.filter(a => a.team === teamId).map(a => (agentKind(a) === 'guest' ? agentName(a) : shortModel(a.model)));
+  return [...new Set(words.filter(Boolean))];
+}
+
+/** One line per agent for a tooltip: who it is and what plays it. */
+export const teamRoll = (header, teamId) => header.agents.filter(a => a.team === teamId)
+  .map(a => `${agentLabel(a)}: ${agentKind(a) === 'guest' ? 'guest agent' : a.model}`).join('\n');
 
 /** The final table, best team first. Uses `result.standings` when the replay has it; older replays get
  *  the same columns worked out from the last frame, in seat order and without ranks or a collected count. */
@@ -118,16 +144,29 @@ export class Hud {
     this.clearBanners();
     this.flag = { carrier: null, home: true, gone: false, heat: 0, heatTeam: null, idle: 0 };
     this.flagKey = '';
+    this.noPic = new Set(); // agents whose own picture could not be loaded: they fall back to their character's portraits
 
+    // Up to four teams: a panel in each screen corner. Five to eight (the ring map): a column down each side.
+    const many = header.teams.length > 4;
+    this.many = many;
+    this.arranged = false;
+    this.columns = null; // { west: [team ids, north to south], east: [...] } once the panels are in columns
+    this.root.classList.toggle('many', many);
     const box = $('#panels');
     box.replaceChildren();
     box.dataset.teams = String(header.teams.length);
+    box.classList.toggle('cols', many);
+    box.classList.remove('dense');
+    box.style.removeProperty('--pz');
+    this.cols = many ? { west: el('div', 'pcol west'), east: el('div', 'pcol east') } : null;
+    if (many) box.append(this.cols.west, this.cols.east);
     const line = $('#scoreline');
     line.replaceChildren();
+    line.classList.toggle('many', many);
     const need = this.cfg.capturesToWin ?? 1;
     for (const team of header.teams) {
       const c = teamColor(team.color);
-      const panel = el('section', `tpanel ${team.id}`);
+      const panel = el('section', many ? 'tpanel' : `tpanel ${team.id}`);
       for (const node of [panel]) { node.style.setProperty('--team', c.main); node.style.setProperty('--team-soft', c.soft); node.style.setProperty('--team-dark', c.dark); }
       panel.innerHTML = `
         <header class="tp-head">
@@ -150,7 +189,7 @@ export class Hud {
       chat.dataset.key = 'unset';
       chat.addEventListener('click', () => this.toggleHistory(team.id, true));
       for (const a of header.agents.filter(x => x.team === team.id)) $('.tp-agents', panel).append(this._card(a, team));
-      box.append(panel);
+      if (!many) box.append(panel);
 
       const sc = el('span', 'sc');
       sc.style.setProperty('--team', c.main); sc.style.setProperty('--team-dark', c.dark);
@@ -161,16 +200,83 @@ export class Hud {
 
       this.panels.set(team.id, { root: panel, caps: [...panel.querySelectorAll('.cap')], bar: $('.tp-base .bar > i', panel), num: $('.tp-base em', panel), baseRow: $('.tp-base', panel), col: $('.tp-col', panel), colNum: $('.tp-col b', panel), chat, pips: [...sc.querySelectorAll('.pip')], sc, score: 0, standing: true });
     }
+    if (many) this._arrange(null);
     this._slotShell();
     this._histTabs();
     $('#cost-chip').textContent = header.mock ? 'scripted bots · free' : '$0';
     $('#cost-chip').classList.toggle('paid', !header.mock);
     // warm the portrait cache so expression changes do not flicker
-    for (const a of header.agents) for (const e of [...EXPRESSIONS, 'avatar']) { const img = new Image(); img.src = this.portrait(a.id, e); }
+    for (const a of header.agents) {
+      const own = avatarUrl(a);
+      if (own) {
+        const img = new Image();
+        img.onerror = () => { if (this.header !== header) return; this.noPic.add(a.id); const c = this.cards.get(a.id); if (c) { c.img.src = this.portrait(a.id, c.base); c.face.classList.remove('own'); } };
+        img.src = own;
+      }
+      for (const e of [...EXPRESSIONS, 'avatar']) { const img = new Image(); img.src = portraitUrl(a.character, e); }
+    }
+  }
+
+  /** A guest's own picture (a path under /avatars/ on the game server), or null. */
+  ownPic(id) {
+    return this.noPic?.has(id) ? null : avatarUrl(this.agents[id]);
+  }
+
+  /** The image for an agent's face. Its own picture, when it brought one, stands in for every expression. */
+  /** Five to eight teams: each panel goes in the column on the side of the map its base is on, north to south.
+   *  Before the first frame the side is read from the team id (a compass point); after it, from where the bases stand. */
+  _arrange(bases) {
+    if (!this.cols) return;
+    const mid = ((this.cfg.size ?? 1) - 1) / 2;
+    const seats = this.header.teams.map((t, i) => {
+      const b = bases?.find(x => x.team === t.id), a = seatAngle(t.id);
+      const p = b ? [b.x - mid, b.y - mid] : a !== null ? [Math.sin(a), -Math.cos(a)] : [i % 2 ? 1 : -1, i];
+      return { id: t.id, east: p[0] >= 0, y: p[1] };
+    });
+    this.columns = { west: [], east: [] };
+    for (const side of ['west', 'east']) {
+      const mine = seats.filter(s => s.east === (side === 'east')).sort((a, b) => a.y - b.y);
+      this.columns[side] = mine.map(s => s.id);
+      this.cols[side].replaceChildren(...mine.map(s => this.panels.get(s.id).root));
+    }
+    $('#panels').classList.toggle('dense', Math.max(this.columns.west.length, this.columns.east.length) >= 4);
+    this.fitPanels();
+  }
+
+  /** Shrinks the panels of a column that would not fit the height of the window (four panels in a short window).
+   *  Panels grow a little as a match goes on (a caption appears, a chat line wraps), so this is also run after
+   *  every tick with `reset` false: then the panels only ever get smaller, never jump back and forth. */
+  fitPanels(reset = true) {
+    if (!this.cols) return;
+    const box = $('#panels');
+    const cur = reset ? 1 : Number(box.style.getPropertyValue('--pz')) || 1;
+    let z = cur;
+    for (const col of Object.values(this.cols)) {
+      const n = col.children.length;
+      if (!n || !col.clientHeight) continue;
+      let sum = 0;
+      for (const p of col.children) sum += p.offsetHeight; // layout height: what the panel takes at zoom 1
+      z = Math.min(z, (col.clientHeight - (n - 1) * 6) / sum);
+    }
+    z = Math.max(0.55, Math.floor(z * 100) / 100);
+    if (reset || z !== cur) box.style.setProperty('--pz', String(z));
   }
 
   portrait(id, expr = 'neutral') {
-    return portraitUrl(this.agents[id]?.character, expr);
+    return this.ownPic(id) ?? portraitUrl(this.agents[id]?.character, expr);
+  }
+
+  /** "Rex (X1)" for an agent with a name of its own, otherwise the id. */
+  label(id) {
+    return agentLabel(this.agents[id] ?? { id });
+  }
+
+  /** A round portrait for the cards; an agent's own picture is centred, not cropped like a character portrait. */
+  faceImg(id, expr = 'neutral') {
+    const img = el('img', this.ownPic(id) ? 'own' : '');
+    img.alt = this.label(id);
+    img.src = this.portrait(id, expr);
+    return img;
   }
 
   _card(a) {
@@ -179,23 +285,30 @@ export class Hud {
     card.innerHTML = `
       <div class="face"><img alt=""></div>
       <div class="who">
-        <div class="l1"><b class="aid"></b><span class="badges"></span><small class="amodel"></small><span class="fbadge" title="Carrying the flag">${svg('flag')}</span><span class="status"></span></div>
+        <div class="l1"><b class="aname"></b><b class="aid"></b><span class="badges"></span><small class="amodel"></small><span class="fbadge" title="Carrying the flag">${svg('flag')}</span><span class="status"></span></div>
         <div class="hpbar"><i></i><span></span></div>
         <div class="l3"><span class="pet" title="Petals: shots, fences, bridges and fireworks cost petals"></span><span class="moc" title="Mochi: heals"></span><span class="act"></span></div>
       </div>
       <div class="thought" title="A caption from the scripted bot: only spectators see this"></div>`;
+    // The name a guest chose leads; the id stays beside it, because agents and the chat refer to ids.
+    const kind = agentKind(a);
+    if (isNamed(a)) { $('.aname', card).textContent = agentName(a); $('.aname', card).title = agentLabel(a); $('.aid', card).classList.add('sub'); }
+    else $('.aname', card).remove();
     $('.aid', card).textContent = a.id;
     const badges = $('.badges', card);
     if (a.role === 'leader') badges.append(icon('star', 'leader'));
     if (a.speed > 1) badges.append(icon('runner', 'runner: moves two tiles a tick'));
-    card.title = `${a.id} · ${a.role === 'leader' ? 'leader' : a.speed > 1 ? 'runner' : 'twin'} · ${a.model}`;
-    $('.amodel', card).textContent = shortModel(a.model);
-    $('.amodel', card).title = `Model: ${a.model}`;
+    if (KIND_ICON[kind]) badges.append(icon(...KIND_ICON[kind], 'kind'));
+    const what = kind === 'guest' ? 'guest agent' : kind === 'bot' ? (a.model && a.model !== 'scripted bot' ? `scripted bot (in place of ${a.model})` : 'scripted bot') : a.model;
+    card.title = `${agentLabel(a)} · ${roleWord(a)} · ${what}`;
+    $('.amodel', card).textContent = agentModel(a);
+    $('.amodel', card).title = kind === 'guest' ? 'An outside agent playing through an open seat' : kind === 'bot' ? `A ${what}` : `Model: ${a.model}`;
     $('.face img', card).src = this.portrait(a.id);
+    $('.face', card).classList.toggle('own', !!this.ownPic(a.id));
     $('.thought', card).append(icon('thought'), el('span', 'tt'));
     $('.thought', card).addEventListener('click', () => card.classList.toggle('open'));
     this.cards.set(a.id, {
-      root: card, img: $('.face img', card), status: $('.status', card), hp: $('.hpbar > i', card), hpText: $('.hpbar > span', card),
+      root: card, face: $('.face', card), img: $('.face img', card), status: $('.status', card), hp: $('.hpbar > i', card), hpText: $('.hpbar > span', card),
       pet: $('.pet', card), moc: $('.moc', card), act: $('.act', card), thought: $('.thought', card), thoughtText: $('.thought .tt', card), base: 'neutral', team: a.team,
     });
     return card;
@@ -232,7 +345,8 @@ export class Hud {
         if (ACT_ICON[d.action?.type]) c.act.append(icon(ACT_ICON[d.action.type]));
         c.act.append(` ${what.text} `);
         for (const dir of what.dirs) if (DIR[dir]) c.act.append(icon(...DIR[dir])); else c.act.append(String(dir));
-        if (!ok) { c.act.append(el('em', null, String(d.result).replace(/^failed:\s*/, ''))); c.act.classList.add('fail'); c.act.title = d.result; }
+        // a late or broken reply carries the same words in `result` and `error`: say it once
+        if (!ok && !(d.error && String(d.result).includes(d.error))) { c.act.append(el('em', null, String(d.result).replace(/^failed:\s*/, ''))); c.act.classList.add('fail'); c.act.title = d.result; }
         if (d.error) { const em = el('em', 'err'); em.append(icon('warn', 'error'), ` ${d.error}`); c.act.append(em); c.act.classList.add('fail'); c.act.title = d.error; }
       }
       const th = m.latestThought(id, i);
@@ -268,7 +382,7 @@ export class Hud {
       s.title = `The audience at tick ${msg.tick}${isPrivate ? `, whispered to ${this.teams[msg.team]?.name ?? 'this team'} only` : ', to everyone'}: ${msg.text}`;
     } else {
       const c = teamColor(this.teams[msg.team]?.color);
-      const who = el('b', 'from', msg.from);
+      const who = el('b', 'from', this.label(msg.from));
       if (msg.ghost) who.append(' ', icon('ghost', 'speaking while knocked out'));
       who.style.color = c.dark;
       if (!isPrivate) {
@@ -277,7 +391,7 @@ export class Hud {
         body.append(img);
       }
       body.append(who, el('span', 'text', msg.text), el('span', 'when', `t${msg.tick}`));
-      s.title = `${msg.from} at tick ${msg.tick}${isPrivate ? ' (private)' : ''}: ${msg.text}`;
+      s.title = `${this.label(msg.from)} at tick ${msg.tick}${isPrivate ? ' (private)' : ''}: ${msg.text}`;
     }
     if (msg.fi === i) { s.classList.remove('fresh'); void s.offsetWidth; s.classList.add('fresh'); }
   }
@@ -291,6 +405,7 @@ export class Hud {
 
   /** Numbers and status as of the end of a frame. */
   commit(frame, m) {
+    if (this.cols && !this.arranged && frame.bases?.length) { this.arranged = true; this._arrange(frame.bases); }
     const max = this.cfg.maxHp;
     const over = (frame.events ?? []).find(e => e.type === 'game_over');
     const winner = over?.data?.winner ?? (m?.result && m.frames.at(-1) === frame ? m.result.winner : null);
@@ -322,6 +437,7 @@ export class Hud {
     const f = frame.flag;
     if (f) this.setFlag({ carrier: f.carrier, home: !f.carrier && !f.idle && this._isHome(f, m), gone: false, why: '', whyTeam: null, heat: f.heat ?? 0, heatTeam: f.heatTeam ?? null, idle: f.idle ?? 0 }, true);
     this.overtime(!!frame.overtime, frame.tick);
+    this.fitPanels(false);
   }
 
   _isHome(f, m) {
@@ -445,8 +561,24 @@ export class Hud {
     else c.base = name;
   }
 
-  /** Live match, caught up: the agents are choosing their next action. */
-  waiting(on, frame) {
+  /** Live match, caught up: the agents are choosing their next action. With guest agents in the match a
+   *  tick can take as long as their time limit, so the chip counts that down: `wait` is { deadlineSec, since }. */
+  waiting(on, frame, wait = null) {
+    clearInterval(this.waitClock);
+    const word = $('#wait-word'), chip = $('#wait-chip');
+    const guests = on && wait?.deadlineSec ? this.header.agents.filter(a => agentKind(a) === 'guest' && frame?.agents.find(x => x.id === a.id)?.alive) : [];
+    if (guests.length) {
+      const paint = () => {
+        const left = Math.ceil(wait.deadlineSec - (performance.now() - wait.since) / 1000);
+        word.textContent = left > 0 ? `thinking · guests have ${left}s` : 'thinking · time is up';
+      };
+      paint();
+      this.waitClock = setInterval(paint, 500);
+      chip.title = `The agents are choosing their next action. Each guest agent has up to ${wait.deadlineSec} seconds a tick (${guests.map(agentLabel).join(', ')}); one that is late simply waits that tick.`;
+    } else {
+      word.textContent = 'thinking';
+      chip.title = 'The agents are choosing their next action';
+    }
     if (!!on === !!this.isWaiting) return;
     this.isWaiting = !!on;
     $('#centre').classList.toggle('waiting', !!on);
@@ -573,11 +705,13 @@ export class Hud {
   _histTabs() {
     const tabs = $('#hist-tabs');
     tabs.replaceChildren();
-    const defs = [...this.header.teams.map(t => [t.id, t.name, 'lock', teamColor(t.color)]), ['global', 'Public', 'megaphone'], ['thoughts', 'Thoughts', 'thought'], ['events', 'Events', '']];
-    for (const [key, label, ic, c] of defs) {
+    // with many teams the private tabs carry the team's letter; the name is in the tooltip
+    const defs = [...this.header.teams.map(t => [t.id, this.many ? t.tag : t.name, 'lock', teamColor(t.color), t.name]), ['global', 'Public', 'megaphone'], ['thoughts', 'Thoughts', 'thought'], ['events', 'Events', '']];
+    for (const [key, label, ic, c, tip] of defs) {
       const b = el('button', 'tab');
       if (ic) b.append(icon(ic, ic === 'lock' ? 'private' : ''), ' ');
       b.append(label);
+      if (tip && tip !== label) b.title = `${tip}: private team chat`;
       if (c) b.style.setProperty('--team-dark', c.dark);
       b.type = 'button'; b.dataset.tab = key;
       b.addEventListener('click', () => this.toggleHistory(key, true));
@@ -617,7 +751,7 @@ export class Hud {
       const c = r.team ? teamColor(this.teams[r.team]?.color) : null;
       row.append(el('span', 'ht', `t${r.tick}`));
       if (r.who === AUDIENCE) row.append(this.audienceChip());
-      else if (r.who) { const w = el('b', null, r.who); if (c) w.style.color = c.dark; if (r.ghost) w.append(' ', icon('ghost', 'while knocked out')); row.append(w); }
+      else if (r.who) { const w = el('b', null, this.label(r.who)); if (c) w.style.color = c.dark; if (r.ghost) w.append(' ', icon('ghost', 'while knocked out')); row.append(w); }
       row.append(el('span', 'hx', r.text));
       row.addEventListener('click', () => this.actions.goto(r.fi));
       list.append(row);
@@ -647,9 +781,170 @@ export class Hud {
     this._veil('message', card);
   }
 
+  /** The waiting room of a match with open seats: who has joined, how to join, and a way to start now.
+   *  `st` is { id, lobby, modelTeams: [{ name, color, tag }] | null, mock, paid, command }. Called again on
+   *  every change; the card is updated in place so a seat being taken does not restart it. */
+  showWaitingRoom(st, { onStart }) {
+    let wr = this.veilKind() === 'lobby' ? this.wr : null;
+    if (!wr) {
+      const card = el('div', 'vcard wroom');
+      card.innerHTML = `
+        <div class="spinner"><i></i><i></i><i></i><i></i><i></i></div>
+        <h2>Waiting for players</h2>
+        <p class="dim wr-count" aria-live="polite"></p>
+        <div class="wr-teams"></div>
+        <div class="wr-also" hidden><h3>Also playing</h3><div class="wr-models"></div></div>
+        <h3>How an agent joins</h3>
+        <div class="wr-cmd"><code></code><button class="btn wr-copy" type="button"></button></div>
+        <p class="dim wr-how"></p>
+        <div class="wr-avatars"></div>
+        <p class="error wr-error" hidden></p>
+        <div class="vfoot"><a class="btn" href="#/">Back to the lobby</a><span class="dim wr-note"></span><button class="btn primary wr-start" type="button"></button></div>`;
+      wr = this.wr = { card, seen: null, armed: false, busy: false, st, onStart };
+      const copy = $('.wr-copy', card);
+      const copyLabel = done => copy.replaceChildren(icon(done ? 'tick' : 'copy'), done ? ' Copied' : ' Copy');
+      copyLabel(false);
+      copy.addEventListener('click', async () => {
+        const code = $('.wr-cmd code', card);
+        let ok = false;
+        try { await navigator.clipboard.writeText(code.textContent); ok = true; } catch { /* not allowed here: fall through */ }
+        if (!ok) { // select the command so Ctrl/Cmd+C takes it, and try the old way
+          const range = document.createRange(); range.selectNodeContents(code);
+          const sel = getSelection(); sel.removeAllRanges(); sel.addRange(range);
+          try { ok = document.execCommand('copy'); } catch { ok = false; }
+        }
+        if (ok) { copyLabel(true); clearTimeout(wr.copyTimer); wr.copyTimer = setTimeout(() => copyLabel(false), 1600); }
+        else copy.replaceChildren('Selected: Ctrl/Cmd+C');
+      });
+      $('.wr-start', card).addEventListener('click', async () => {
+        if (wr.busy) return;
+        if (wr.st.paid && !wr.armed) { // two clicks before real money is spent
+          wr.armed = true; this._wrButton();
+          clearTimeout(wr.armTimer); wr.armTimer = setTimeout(() => { wr.armed = false; this._wrButton(); }, 4000);
+          return;
+        }
+        clearTimeout(wr.armTimer);
+        wr.busy = true; wr.armed = false; this._wrButton();
+        $('.wr-error', card).hidden = true;
+        const res = await wr.onStart();
+        if (this.wr !== wr || res?.stale) return;
+        if (res?.error) { wr.busy = false; const err = $('.wr-error', card); err.textContent = `Could not start the match: ${res.error}`; err.hidden = false; this._wrButton(); }
+        // on success the server announces the start and the match view takes over
+      });
+      this._veil('lobby', card);
+    }
+    wr.st = st; wr.onStart = onStart;
+    const card = wr.card, lobby = st.lobby;
+    const seats = lobby.teams.flatMap(t => t.seats), taken = seats.filter(x => x.taken).length;
+    $('.wr-count', card).textContent = taken === seats.length
+      ? `${seats.length === 1 ? 'The seat is' : `All ${seats.length} seats are`} taken. The match is starting.`
+      : `${taken} of ${seats.length} ${seats.length === 1 ? 'seat' : 'seats'} taken. The match starts when every seat is taken, or when you start it; ${
+        // a guest team's empty seat gets a bot; a model team's open partner seat simply stays with that team
+        !lobby.teams.some(t => t.mixed) ? 'a seat nobody takes is played by a scripted bot'
+          : lobby.teams.some(t => !t.mixed) ? 'a guest team\'s seat nobody takes is played by a scripted bot, and a partner seat nobody takes stays with that team\'s own partner'
+            : 'a partner seat nobody takes stays with that team\'s own partner, as in an ordinary match'}.`;
+
+    // guest teams and their seats; a seat that has just been taken pops in
+    const box = $('.wr-teams', card);
+    const before = wr.seen;
+    wr.seen = new Map(seats.map(x => [x.agentId, !!x.taken]));
+    box.replaceChildren();
+    box.dataset.n = String(lobby.teams.length);
+    card.classList.toggle('wide', lobby.teams.length >= 3);
+    box.dataset.n = String(Math.min(4, lobby.teams.length)); // five to eight guest teams wrap onto a second row of four
+    for (const t of lobby.teams) {
+      const c = teamColor(t.color);
+      const sec = el('section', 'wr-team');
+      sec.style.setProperty('--team', c.main); sec.style.setProperty('--team-soft', c.soft); sec.style.setProperty('--team-dark', c.dark);
+      const head = el('header', 'wr-thead');
+      head.append(el('span', 'team-tag', t.tag ?? ''), el('b', null, t.name), el('small', null, t.mixed ? 'model team · guest partner' : 'guest team'));
+      sec.append(head);
+      if (t.mixed) { // a model leads this team: show it beside the one seat a guest can take
+        const lead = el('div', 'wr-seat model');
+        const img = el('img'); img.alt = ''; img.src = portraitUrl(st.rosters?.[t.key]?.characters?.[0], 'avatar');
+        const who = el('div', 'wr-who');
+        const nm = el('b', null, `${t.tag ?? ''}1`);
+        if (st.mock) nm.append(' ', icon(...KIND_ICON.bot));
+        who.append(nm, el('small', null, `leader · ${st.mock ? 'scripted bot' : shortModel(t.leaderModel) || 'the team\'s model'}`));
+        who.title = t.leaderModel ? `Led by ${t.leaderModel}${st.mock ? ' (played by a scripted bot in this match)' : ''}` : '';
+        lead.append(img, who);
+        sec.append(lead);
+      }
+      for (const x of t.seats) {
+        const seat = el('div', `wr-seat ${x.taken ? 'taken' : 'free'}`);
+        const words = el('div', 'wr-who');
+        if (x.taken) {
+          const own = avatarUrl(x);
+          const img = el('img', own ? 'own' : ''); img.alt = '';
+          img.src = own ?? portraitUrl(x.character, 'avatar');
+          if (own) img.addEventListener('error', () => { img.className = ''; img.src = portraitUrl(x.character, 'avatar'); }, { once: true });
+          const nm = el('b', null, x.name ?? x.agentId);
+          nm.append(' ', icon(...KIND_ICON.guest));
+          words.append(nm, el('small', null, `${x.agentId} · ${t.mixed ? 'partner · ' : ''}${own ? 'its own picture' : `avatar ${x.character ?? ''}`}`));
+          seat.append(img, words);
+          if (before && before.get(x.agentId) === false) seat.classList.add('joined');
+        } else {
+          const hole = el('span', 'wr-hole'); hole.append(icon('seat'));
+          const how = el('small', null, t.mixed ? `${x.agentId} · join with ` : `${x.agentId} · waiting for an agent`);
+          if (t.mixed) how.append(el('code', null, `--team ${t.key}`));
+          words.append(el('b', null, t.mixed ? 'Free partner seat' : 'Free seat'), how);
+          seat.append(hole, words);
+        }
+        sec.append(seat);
+      }
+      box.append(sec);
+    }
+
+    // the model teams that will also play
+    const also = $('.wr-also', card), models = $('.wr-models', card);
+    // (a model team with an open partner seat is already shown above, with its seat)
+    const others = (st.modelTeams ?? []).filter(t => !lobby.teams.some(x => x.mixed && x.name === t.name));
+    also.hidden = !others.length;
+    models.replaceChildren();
+    for (const t of others) {
+      const c = teamColor(t.color);
+      const chip = el('span', 'm-team');
+      chip.style.setProperty('--team', c.main); chip.style.setProperty('--team-dark', c.dark);
+      chip.append(el('b', null, t.name), el('small', null, st.mock ? 'scripted bots' : 'language models'));
+      models.append(chip);
+    }
+
+    $('.wr-cmd code', card).textContent = st.command;
+    $('.wr-how', card).textContent = `Each agent runs this from the game's folder with a name of its own (1 to 16 letters or digits), then follows what the command prints. It can pick an avatar with --avatar, or bring a picture with --avatar-file (PNG, JPEG, GIF or WebP, up to 400 KB). Each guest has ${lobby.deadlineSec} seconds per move.${
+      lobby.teams.some(t => t.mixed) ? ` To choose a team, for example the partner seat beside a model, add --team and the team's key: --team ${lobby.teams.find(t => t.mixed).key}.` : ''}`;
+    const avatars = $('.wr-avatars', card);
+    if (avatars.dataset.key !== (lobby.avatars ?? []).join()) {
+      avatars.dataset.key = (lobby.avatars ?? []).join();
+      avatars.replaceChildren();
+      for (const key of lobby.avatars ?? []) {
+        const a = el('span', 'wr-av');
+        const img = el('img'); img.alt = ''; img.src = portraitUrl(key, 'avatar');
+        a.append(img, el('code', null, key));
+        a.title = `--avatar ${key}`;
+        avatars.append(a);
+      }
+    }
+    $('.wr-note', card).textContent = st.paid ? 'The model teams call paid APIs once the match starts.' : '';
+    this._wrButton();
+  }
+
+  _wrButton() {
+    const wr = this.wr;
+    if (!wr) return;
+    const btn = $('.wr-start', wr.card);
+    const seats = wr.st.lobby.teams.flatMap(t => t.seats), free = seats.filter(x => !x.taken).length;
+    // only a guest team's empty seats go to bots; an open partner seat stays with its model team
+    const botSeats = wr.st.lobby.teams.filter(t => !t.mixed).flatMap(t => t.seats).filter(x => !x.taken).length;
+    const starting = wr.busy || free === 0;
+    btn.disabled = starting;
+    btn.classList.toggle('danger', wr.armed);
+    btn.textContent = starting ? 'Starting…' : wr.armed ? 'Click again: the model teams spend real money' : botSeats !== free ? `Start now · ${free === 1 ? '1 seat' : `${free} seats`} still free` : free === seats.length ? 'Start now with bots in every seat' : `Start now · bots take the ${free === 1 ? 'free seat' : `${free} free seats`}`;
+  }
+
   showIntro(m, { onStart, live }) {
     const h = this.header, cfg = this.cfg;
-    const card = el('div', `vcard intro n${h.teams.length}`);
+    const card = el('div', `vcard intro n${h.teams.length}${h.teams.length > 4 ? ' many' : ''}`);
+    card.style.setProperty('--cols', String(Math.ceil(h.teams.length / 2)));
     card.append(el('h2', null, 'The teams'));
     const text = v => String(v ?? '').trim();
     const need = cfg.capturesToWin ?? 1;
@@ -663,18 +958,31 @@ export class Hud {
       p.style.setProperty('--team', c.main); p.style.setProperty('--team-soft', c.soft); p.style.setProperty('--team-dark', c.dark);
       const head = el('div', 'draft-head');
       const faces = el('div', 'faces');
-      for (const a of [leader, partner]) if (a) { const img = el('img'); img.alt = a.id; img.src = this.portrait(a.id, a === leader ? 'thinking' : 'neutral'); faces.append(img); }
+      for (const a of [leader, partner]) if (a) faces.append(this.faceImg(a.id, a === leader ? 'thinking' : 'neutral'));
       const title = el('div', 'draft-title');
-      title.append(el('b', null, team.name), el('small', null, `${team.provider} · ${CORNER[team.id] ?? team.id} corner`));
+      title.append(el('b', null, team.name), el('small', null, `${team.provider} · ${seatName(team.id)} ${this.many ? 'side' : 'corner'}`));
       const why = text(team.draft?.thought), brief = text(team.draft?.briefing);
       const kind = team.draft?.pick === 'runner' ? 'runner' : 'twin';
       // Only a leader that actually briefed its partner "picked" it; otherwise just say what the partner is.
-      const pick = el('span', 'pick', brief ? `picked a ${kind}` : `${kind} partner`);
+      // A guest team held no draft: say who took its seats instead of who picked whom. On a mixed team the
+      // model leads and an outside agent took the partner seat, so there was nothing to pick either.
+      const guests = isGuestTeam(h, team.id), mixed = isMixedTeam(h, team.id);
+      const pick = el('span', 'pick', mixed ? 'guest partner' : guests ? 'open seats' : brief ? `picked a ${kind}` : `${kind} partner`);
       head.append(faces, title, pick);
       p.append(head);
       const models = el('dl', 'models');
-      const mdl = (a, fallback) => { const dd = el('dd', null, shortModel(a?.model ?? fallback)); dd.title = a?.model ?? fallback ?? ''; return dd; };
-      models.append(el('dt', null, `${leader?.id ?? ''} leader`), mdl(leader, team.leaderModel), el('dt', null, `${partner?.id ?? ''} ${kind}`), mdl(partner, team.partnerModel));
+      const mdl = (a, fallback) => {
+        const k = agentKind(a);
+        const dd = el('dd', null, a ? agentModel(a) : shortModel(fallback));
+        if (KIND_ICON[k]) dd.prepend(icon(...KIND_ICON[k]), ' ');
+        dd.title = k === 'guest' ? 'An outside agent playing through an open seat' : a?.model ?? fallback ?? '';
+        return dd;
+      };
+      if (guests) for (const a of [leader, partner]) { if (a) { const dt = el('dt', null, agentLabel(a)); dt.title = agentLabel(a); models.append(dt, mdl(a)); } }
+      else if (mixed) {
+        const dt = el('dt', null, `${partner ? agentLabel(partner) : ''} partner`); dt.title = dt.textContent;
+        models.append(el('dt', null, `${leader?.id ?? ''} leader`), mdl(leader, team.leaderModel), dt, mdl(partner, team.partnerModel));
+      } else models.append(el('dt', null, `${leader?.id ?? ''} leader`), mdl(leader, team.leaderModel), el('dt', null, `${partner?.id ?? ''} ${kind}`), mdl(partner, team.partnerModel));
       p.append(models);
       if (team.draft?.error) p.append(el('p', 'draft-error', `Draft failed, defaults used: ${team.draft.error}`));
       // Empty text means there is nothing to show: no heading, no empty box.
@@ -706,7 +1014,7 @@ export class Hud {
     for (const a of h.agents) {
       if (team && a.team !== team.id) continue;
       if (!team && a.role !== 'leader') continue;
-      const img = el('img'); img.alt = a.id; img.src = this.portrait(a.id, team ? 'happy' : 'neutral');
+      const img = this.faceImg(a.id, team ? 'happy' : 'neutral');
       const tc = teamColor(this.teams[a.team]?.color);
       img.style.borderColor = tc.main; img.style.background = tc.soft;
       faces.append(img);
@@ -721,7 +1029,7 @@ export class Hud {
     const need = this.cfg.capturesToWin ?? 1;
     const rows = standingRows(m, h);
     const ranked = rows.some(x => x.rank), counted = rows.some(x => x.collected !== null);
-    const table = el('div', `standings${ranked ? '' : ' unranked'}${counted ? '' : ' uncounted'}`);
+    const table = el('div', `standings${ranked ? '' : ' unranked'}${counted ? '' : ' uncounted'}${rows.length > 4 ? ' many' : ''}`);
     table.setAttribute('role', 'table');
     table.style.setProperty('--need', String(Math.max(need, ...rows.map(x => x.captures))));
     const head = el('div', 'st-row st-head');
@@ -739,7 +1047,7 @@ export class Hud {
       const nm = el('b', null, t.name);
       if (x.won) nm.append(' ', icon('trophy', 'winner'));
       const mdl = el('small', null, x.models.join(' · '));
-      mdl.title = h.agents.filter(a => a.team === t.id).map(a => `${a.id}: ${a.model}`).join('\n');
+      mdl.title = teamRoll(h, t.id);
       name.append(nm, mdl);
       const caps = el('div', 'st-caps');
       for (let i = 0; i < Math.max(need, x.captures); i++) caps.append(icon('flag', '', i < x.captures ? 'cap on' : 'cap'));

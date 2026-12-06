@@ -10,6 +10,15 @@ import { nextFloat, nextInt, shuffle } from './rng.ts';
 export const DIRS: Record<Dir, XY> = { N: [0, -1], S: [0, 1], E: [1, 0], W: [-1, 0] };
 export const WAIT: Action = { type: 'wait', dirs: [], target: '', x: 0, y: 0 };
 export const SEATS: TeamId[] = ['nw', 'ne', 'se', 'sw'];
+/** The eight base sites of the ring map, clockwise from north-north-east, as offsets from the centre.
+ *  Every site is 12 steps from the centre and 8 from the foot of the nearest ladder, and each is the
+ *  mirror image or a quarter turn of every other, so no site is better than another. */
+const RING_SITES: Partial<Record<TeamId, XY>> = {
+  nne: [4, -8], ene: [8, -4], ese: [8, 4], sse: [4, 8], ssw: [-4, 8], wsw: [-8, 4], wnw: [-8, -4], nnw: [-4, -8],
+};
+export const RING = Object.keys(RING_SITES) as TeamId[];
+/** The ring map needs room for its base sites. */
+export const RING_SIZE = 21;
 
 export const inBounds = (s: GameState, x: number, y: number) =>
   x >= 0 && y >= 0 && x < s.cfg.size && y < s.cfg.size;
@@ -103,10 +112,19 @@ export function inThrowRange(s: GameState, a: AgentState, b: AgentState, range: 
 
 // ---------------------------------------------------------------- map setup
 
-/** Base core tile for each corner. */
+/** Base core tile for each corner or ring site. */
 export function coreTile(size: number, seat: TeamId): XY {
+  const site = RING_SITES[seat], c = (size - 1) / 2;
+  if (site) return [c + site[0], c + site[1]];
   const lo = 2, hi = size - 3;
-  return { nw: [lo, lo], ne: [hi, lo], se: [hi, hi], sw: [lo, hi] }[seat] as XY;
+  return ({ nw: [lo, lo], ne: [hi, lo], se: [hi, hi], sw: [lo, hi] } as Record<string, XY>)[seat];
+}
+
+/** The copies of a tile under the map's symmetry: four quarter turns, and on the ring map their mirror images too. */
+export function copies(cfg: GameConfig, p: XY): XY[] {
+  const n = cfg.size, out: XY[] = [p];
+  for (let i = 0; i < 3; i++) out.push([n - 1 - out[i][1], out[i][0]]);
+  return cfg.layout === 'ring' ? [...out, ...out.map(([x, y]): XY => [y, x])] : out;
 }
 
 /** Where a team's two agents start: the two zone tiles facing the centre. */
@@ -145,6 +163,7 @@ function walkable(grid: Tile[][], from: XY, to: XY): boolean {
  *  - Ponds, trees, fences and bushes are scattered from the seed in one
  *    quadrant and copied to the other three. */
 function buildGarden(s: GameState): void {
+  if (s.cfg.layout === 'ring') return buildRingGarden(s);
   const n = s.cfg.size, c = (n - 1) / 2, g = s.grid;
   const rot = ([x, y]: XY): XY => [n - 1 - y, x];
   const four = (p: XY): XY[] => { const out = [p]; for (let i = 0; i < 3; i++) out.push(rot(out[i])); return out; };
@@ -202,11 +221,72 @@ function buildGarden(s: GameState): void {
   drop(s.petals, 1); drop(s.petals, 1); drop(s.mochi, 1);
 }
 
+/** The ring garden, for 5 to 8 teams: the same pavilion and moat on a larger map, with eight base
+ *  sites around it. The map is symmetric under quarter turns and mirror images, which maps every site
+ *  onto every other, so all teams get the same ground whichever sites are in use.
+ *  - Four ladders cross the moat (north, south, west, east); every site is equally far from one.
+ *  - Gates stand at the middle of each edge, as on the corner map.
+ *  - Ponds, trees, fences and bushes are scattered from the seed and copied to all eight images. */
+function buildRingGarden(s: GameState): void {
+  const n = s.cfg.size, c = (n - 1) / 2, g = s.grid;
+  const all = (p: XY, t: Tile) => { for (const [x, y] of copies(s.cfg, p)) g[y][x] = t; };
+  for (const row of g) row.fill('.');
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+    const d = cheb(x, y, c, c);
+    if (d <= 2) g[y][x] = 'P'; else if (d === 3) g[y][x] = '~';
+  }
+  all([c, c - 3], 'L');
+  s.flagSpawn = [c, c];
+  all([c, 1], 'G');
+  const gate = (a: XY, b: XY) => s.gates.push({ x: a[0], y: a[1], to: b, cooldown: 0 }, { x: b[0], y: b[1], to: a, cooldown: 0 });
+  gate([c, 1], [c, n - 2]); gate([1, c], [n - 2, c]);
+
+  // Keep clear: every base site, the centre lines (the way to the ladders and gates) and the moat's bank.
+  const reserved = (x: number, y: number) =>
+    RING.some(seat => { const [bx, by] = coreTile(n, seat); return cheb(x, y, bx, by) <= 2; }) ||
+    x === c || y === c || cheb(x, y, c, c) <= 4;
+  const inside = ([x, y]: XY) => x >= 0 && y >= 0 && x < n && y < n;
+  const free = (p: XY) => inside(p) && copies(s.cfg, p).every(([x, y]) => g[y][x] === '.' && !reserved(x, y));
+  const goals: XY[] = [[c, c - 4], [c, c + 4], [c - 4, c], [c + 4, c], [c, 1], [1, c], [c, c]];
+  const reachable = () => RING.every(seat => goals.every(goal => walkable(g, spawnTiles(n, seat)[0], goal)));
+  /** Places `count` pieces of `length` tiles in a row, each with all its mirror images, never cutting a base off. */
+  const scatter = (tile: Tile, count: number, length: number) => {
+    for (let tries = 0; tries < 400 && count > 0; tries++) {
+      const x = nextInt(s, n), y = nextInt(s, n);
+      const piece: XY[] = Array.from({ length }, (_, i): XY => [x + i, y]);
+      if (!piece.every(free)) continue;
+      for (const p of piece) all(p, tile);
+      if (reachable()) count--; else for (const p of piece) all(p, '.');
+    }
+  };
+  scatter('~', 1, 2); scatter('~', 1, 1);
+  scatter('t', 2, 1);
+  scatter('#', 1, 1);
+  scatter('b', 1, 2); scatter('b', 1, 1);
+
+  // Opening pickups: petals on the pavilion's corners, and loose piles and a mochi near every site.
+  for (const p of copies(s.cfg, [c - 2, c - 2]).slice(0, 4)) s.petals.push({ x: p[0], y: p[1], amount: 2 });
+  const open = (p: XY) => free(p) && !petalsAt(s, p[0], p[1]) && !mochiAt(s, p[0], p[1]);
+  const drop = (piles: Pile[], amount: number) => {
+    for (let tries = 0; tries < 200; tries++) {
+      const p: XY = [nextInt(s, n), nextInt(s, n)];
+      if (p[0] === p[1] || p[0] + p[1] === n - 1 || !open(p)) continue; // on a diagonal a tile is its own mirror image
+      for (const [x, y] of copies(s.cfg, p)) piles.push({ x, y, amount });
+      return;
+    }
+  };
+  drop(s.petals, 1); drop(s.petals, 1); drop(s.mochi, 1);
+}
+
 export interface TeamSeat { id: TeamId; tag: string; name: string }
 
 export function createGame(cfg: GameConfig, seed: number, teams: TeamSeat[], agents: AgentInfo[]): GameState {
-  const n = cfg.size;
-  if (n < 17 || n % 2 === 0) throw new Error('size must be odd and at least 17');
+  const n = cfg.size, ring = cfg.layout === 'ring';
+  if (n < (ring ? RING_SIZE : 17) || n % 2 === 0) throw new Error(`size must be odd and at least ${ring ? RING_SIZE : 17}`);
+  const sites = ring ? RING : SEATS;
+  if (teams.some(t => !sites.includes(t.id)) || new Set(teams.map(t => t.id)).size !== teams.length) {
+    throw new Error(`teams on the ${ring ? 'ring' : 'corner'} map sit at different sites out of: ${sites.join(', ')}`);
+  }
   const c = (n - 1) / 2;
   const s: GameState = {
     cfg, seed, rng: seed | 0, tick: 0,
@@ -255,8 +335,6 @@ export function step(s: GameState, actions: Record<string, Action>): StepOutput 
   const P = (x: number, y: number) => `(${x},${y})`;
   const roll = (chance: number) => nextFloat(s) * 100 < chance;
   const team = (id: TeamId) => `team ${s.names[id]}`;
-  const rot = ([x, y]: XY): XY => [n - 1 - y, x];
-  const four = (p: XY): XY[] => { const out = [p]; for (let i = 0; i < 3; i++) out.push(rot(out[i])); return out; };
 
   const living = s.agents.filter(a => a.alive);
   // Random processing order each tick, so no seat wins ties.
@@ -729,7 +807,7 @@ export function step(s: GameState, actions: Record<string, Action>): StepOutput 
   const scatter = (piles: Pile[], type: string, text: string) => {
     for (let tries = 0; tries < 60; tries++) {
       const p: XY = [nextInt(s, n), nextInt(s, n)];
-      const tiles = four(p);
+      const tiles = copies(cfg, p).filter(([x, y], i, list) => list.findIndex(o => o[0] === x && o[1] === y) === i);
       if (!tiles.every(([x, y]) => empty(x, y))) continue;
       for (const [x, y] of tiles) piles.push({ x, y, amount: 1 });
       push(type, `${text} at ${tiles.map(t => P(t[0], t[1])).join(', ')}`, tiles, []);

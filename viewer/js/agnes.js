@@ -14,6 +14,10 @@ import { piece, merge } from './build.js';
 export const AGNES = ['agnes', 'agnes_s'];
 /** The stand-in drawn for a character name this viewer has no model for. */
 export const UNKNOWN = 'unknown';
+/** The same doll with a large plain head: a guest agent's own picture goes on its four sides (characters.js). */
+export const PICTURE = 'picture';
+/** Where those pictures sit, in voxel units from the head's pivot: their size, height, and how far out front/back and sideways. */
+export const PICTURE_HEAD = { size: 7.6, up: 4.25, front: 3.96, side: 4.26 };
 const U = 0.07;
 const BOX = new THREE.BoxGeometry(1, 1, 1);
 
@@ -117,6 +121,16 @@ SPECS[UNKNOWN] = (() => {
     face_open: face([...pair(s => [[s * 1.1, s * 2.1, f, b, z0 + 2.2, z0 + 3.8, INK]]), [-0.5, 0.5, f, b, z0 + 1, z0 + 1.3, INK]]),
     face_tight: face([...pair(s => [[s * 0.9, s * 2.3, f, b, z0 + 2.7, z0 + 3.2, INK]]), [-0.6, 0.6, f, b, z0 + 1, z0 + 1.25, INK]]),
     face_happy: face([...pair(s => [[s * 0.9, s * 2.3, f, b, z0 + 3.1, z0 + 3.6, INK], [s * 0.9, s * 1.35, f, b, z0 + 2.5, z0 + 3.1, INK], [s * 1.85, s * 2.3, f, b, z0 + 2.5, z0 + 3.1, INK]]), [-0.6, 0.6, f, b, z0 + 0.8, z0 + 1.5, INK]]),
+  };
+})();
+
+// The picture-headed doll: the same body, with a big plain box for a head and no face of its own.
+SPECS[PICTURE] = (() => {
+  const { body, armA, armB, footA, footB } = SPECS[UNKNOWN];
+  const A = '#ffffff', C = '#cfcfd6', z0 = 6;
+  return {
+    body, armA, armB, footA, footB,
+    head: { pivot: [0, 0, z0], boxes: [[-4.2, 4.2, -3.9, 3.9, z0 + 0.2, z0 + 8.3, A], [-4.4, 4.4, -4.1, 4.1, z0 + 8.3, z0 + 8.9, C], [-1.2, 1.2, -1.2, 1.2, z0 - 0.4, z0 + 0.2, C]] },
   };
 })();
 

@@ -7,7 +7,7 @@ import * as THREE from 'three';
 import * as B from './build.js';
 import { Particles, Fx } from './particles.js';
 import { Character } from './characters.js';
-import { clamp, lerp, ease, hash, el, teamColor } from './util.js';
+import { clamp, lerp, ease, hash, el, teamColor, agentName, isNamed, avatarUrl } from './util.js';
 import { icon, svg } from './icons.js';
 
 const DEG = Math.PI / 180;
@@ -153,10 +153,15 @@ export class World {
       const ch = new Character(info, colors);
       this.chars.set(info.id, ch);
       this.scene.add(ch.root);
-      const plate = el('div', `plate${info.role === 'leader' ? ' leader' : ''}${info.speed > 1 ? ' runner' : ''}`);
+      // A named agent's plate leads with its name (and its own picture, if it brought one); the id stays beside it.
+      const named = isNamed(info), picture = avatarUrl(info);
+      const plate = el('div', `plate${info.role === 'leader' ? ' leader' : ''}${info.speed > 1 ? ' runner' : ''}${named ? ' named' : ''}`);
       plate.style.setProperty('--team', colors.main);
       plate.style.setProperty('--team-dark', colors.dark);
-      plate.innerHTML = `<span class="pid"></span><span class="pflag">${svg('flag', 'carrying the flag')}</span><span class="pst"></span><span class="psay"></span><span class="php"><i></i></span>`;
+      plate.style.setProperty('--team-soft', colors.soft);
+      plate.innerHTML = `<span class="pname"></span><span class="pid"></span><span class="pflag">${svg('flag', 'carrying the flag')}</span><span class="pst"></span><span class="psay"></span><span class="php"><i></i></span>`;
+      if (picture) { const img = el('img', 'ppic'); img.alt = ''; img.src = picture; img.addEventListener('error', () => img.remove()); plate.prepend(img); }
+      if (named) plate.querySelector('.pname').textContent = agentName(info); else plate.querySelector('.pname').remove();
       plate.querySelector('.pid').textContent = info.id;
       if (info.role === 'leader') plate.querySelector('.pid').append(icon('star', 'leader'));
       if (info.speed > 1) plate.querySelector('.pid').append(icon('runner', 'runner: moves two tiles a tick'));
@@ -228,6 +233,8 @@ export class World {
       this.overlay.append(chip);
       this.bases.set(b.team, { id: b.id, team: b.team, tag: info?.tag ?? '', x: b.x, y: b.y, hp: b.hp, maxHp: b.maxHp, standing: b.standing, colors, zone, zoneMat, chip, bar: chip.querySelector('.bhp > i'), num: chip.querySelector('em'), wait: chip.querySelector('.bwait'), waitKey: '', obj: null, shake: 0, shown: '' });
     }
+    // each agent's home direction follows from where its team's base stands, whatever the map
+    for (const ch of this.chars.values()) { const b = this.bases.get(ch.info.team); if (b) ch.setHome(b.x - this.half, b.y - this.half); }
     const pairs = new Map();
     for (const g of frame.gates ?? []) {
       const a = `${g.x},${g.y}`, b = `${g.to[0]},${g.to[1]}`;

@@ -39,6 +39,8 @@ export interface Observation {
   hasFlag: boolean;
   teammate: { id: string; alive: boolean; hp: number; stranded: boolean; hasFlag: boolean; respawnTick: number | null; pos: XY | null } | null;
   neighbours: { dir: Dir; x: number; y: number; text: string; safe: boolean }[];
+  /** Every water tile within two steps: AROUND covers only one step, and a fast agent's second step lands beyond it. */
+  water: XY[];
   agents: SeenAgent[];
   bases: SeenBase[];
   flag: { x: number; y: number; carrier: string | null; carrierTeam: TeamId | null; fuseLeft: number | null; returnsIn: number | null; atSpawn: boolean };
@@ -120,6 +122,16 @@ export function observe(s: GameState, a: AgentState, chat: ChatMessage[], mem: M
     return { dir, x, y, text, safe };
   });
 
+  const water: XY[] = [];
+  if (a.alive) {
+    for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {
+      const x = a.x + dx, y = a.y + dy;
+      if (Math.abs(dx) + Math.abs(dy) === 0 || Math.abs(dx) + Math.abs(dy) > 2 || !inBounds(s, x, y)) continue;
+      // A bridge the agent cannot see right now is drawn as water on its map, so it is listed as water here too.
+      if (s.grid[y][x] === '~' || (s.grid[y][x] === '=' && !sees(x, y))) water.push([x, y]);
+    }
+  }
+
   const agents: SeenAgent[] = visible.map(o => ({
     id: o.id, relation: o.team === a.team ? 'teammate' as const : 'enemy' as const, team: o.team, teamName: s.names[o.team],
     x: o.x, y: o.y, hp: o.hp, petals: o.petals, mochi: o.mochi, stranded: o.stranded,
@@ -177,6 +189,7 @@ export function observe(s: GameState, a: AgentState, chat: ChatMessage[], mem: M
       pos: mate.alive && sees(mate.x, mate.y) ? [mate.x, mate.y] : null,
     },
     neighbours,
+    water,
     agents,
     bases,
     flag: {
@@ -200,9 +213,33 @@ export function observe(s: GameState, a: AgentState, chat: ChatMessage[], mem: M
   };
 }
 
+/** One line of an agent's match log: the tick of `before` as that agent lived it. `before` is its report
+ *  for that tick, `after` its report for the next one (which carries how the tick turned out), and `said`
+ *  is what it sent. Lines are never rewritten, so a log of them can sit in a provider's prompt cache. */
+export function logLine(before: Observation, after: Observation, said: { team: string; global: string }): string {
+  const quote = (text: string) => JSON.stringify(text.replace(/\s+/g, ' ').trim());
+  const me = before.self;
+  const parts = [`t${before.tick}`];
+  parts.push(before.out === 'gone' ? 'out for good' : before.out === 'waiting' ? 'knocked out'
+    : `at (${me.x},${me.y}) HP ${me.hp} p${me.petals} m${me.mochi}${me.stranded ? ' IN WATER' : ''}${before.hasFlag ? ' WITH FLAG' : ''}`);
+  if (before.out !== 'gone' && before.agents.length) {
+    parts.push('in sight ' + before.agents.map(a =>
+      `${a.id} (${a.x},${a.y}) HP ${a.hp}${a.hasFlag ? ' flag' : ''}${a.stranded ? ' in water' : ''}`).join(', '));
+  }
+  if (after.last) parts.push(`did ${describeAction(after.last.action)} -> ${after.last.result}`);
+  const mine = [said.team && `TEAM ${quote(said.team)}`, said.global && `ALL ${quote(said.global)}`].filter(Boolean);
+  if (mine.length) parts.push('said ' + mine.join(' '));
+  const heard = after.messages.filter(m => m.tick === before.tick);
+  if (heard.length) parts.push('heard ' + heard.map(m => `${m.channel === 'team' ? 'TEAM' : 'ALL'} ${m.from} ${quote(m.text)}`).join(' '));
+  if (after.events.length) parts.push('then ' + after.events.join(' / '));
+  return parts.join(' | ');
+}
+
 /** The per-tick text. Everything that never changes (legend, how to read the lines) lives in the
- *  system prompt instead, where providers cache it; this text is paid for in full on every call. */
-export function renderObservation(o: Observation): string {
+ *  system prompt instead, where providers cache it; this text is paid for in full on every call.
+ *  With `recent: false` the chat, last action and events are left out: the agent's match log has them. */
+export function renderObservation(o: Observation, opts: { recent?: boolean } = {}): string {
+  const recent = opts.recent ?? true;
   const me = o.self, s = o.state, cfg = s.cfg, n = cfg.size;
   const L: string[] = [];
   const yn = (b: boolean) => (b ? 'yes' : 'no');
@@ -226,6 +263,7 @@ export function renderObservation(o: Observation): string {
     L.push(`YOU ${me.id} at (${me.x},${me.y}) | HP ${me.hp}/${cfg.maxHp} | petals ${me.petals}/${cfg.petalCap} | mochi ${me.mochi}/${cfg.mochiCap} | speed ${o.hasFlag ? 1 : me.speed} | ${status}`);
     if (o.hasFlag) L.push(`YOU CARRY THE FLAG: fuse ${o.flag.fuseLeft}. Step onto a tile next to your core (${myBase.x},${myBase.y}) to score.`);
     L.push('AROUND: ' + o.neighbours.map(nb => `${nb.dir} (${nb.x},${nb.y}) ${nb.text}`).join(' | '));
+    if (!me.stranded) L.push(`WATER within 2 steps: ${o.water.length ? o.water.map(([x, y]) => `(${x},${y})`).join(' ') : 'none'}`);
   }
 
   if (o.teammate) {
@@ -270,12 +308,14 @@ export function renderObservation(o: Observation): string {
   L.push('    ' + Array.from({ length: n }, (_, x) => String(x)).join(' '));
   o.mapRows.forEach((row, y) => L.push(`y${y}: ${row.trim().split(/\s+/).join(' ')}`));
 
-  if (o.messages.length) {
-    L.push('CHAT:');
-    for (const m of o.messages) L.push(`  t${m.tick} ${m.channel === 'team' ? 'TEAM' : 'ALL'} ${m.from}: ${m.text}`);
+  if (recent) {
+    if (o.messages.length) {
+      L.push('CHAT:');
+      for (const m of o.messages) L.push(`  t${m.tick} ${m.channel === 'team' ? 'TEAM' : 'ALL'} ${m.from}: ${m.text}`);
+    }
+    if (o.last) L.push(`LAST: ${describeAction(o.last.action)} -> ${o.last.result}`);
+    if (o.events.length) L.push('SAW: ' + o.events.join(' / '));
   }
-  if (o.last) L.push(`LAST: ${describeAction(o.last.action)} -> ${o.last.result}`);
-  if (o.events.length) L.push('SAW: ' + o.events.join(' / '));
   L.push(`NOTES: ${o.notes || '(empty)'}`);
   return L.join('\n');
 }

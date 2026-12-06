@@ -56,10 +56,20 @@ export interface ChatRequest {
   model: string;
   system: string;
   user: string;
+  /** Text that goes ahead of `user` and only ever grows: the same entries every call, plus new ones at
+   *  the end. Sent so that the provider's prompt cache can cover it. */
+  history?: string[];
+  /** How many entries of `history` the previous call in this conversation carried (0 if none, or if
+   *  earlier entries changed). A cache mark is left there so that call's cached prefix is found exactly. */
+  historySeen?: number;
+  /** Any stable id for this conversation; keeps its calls on the provider endpoint that holds its cache. */
+  session?: string;
   schemaName: string;
   schema: object;
-  /** Hidden-reasoning effort for this call (OpenRouter models); defaults to the client's setting. */
-  reasoning?: 'minimal' | 'low' | 'medium' | 'high';
+  /** Hidden-reasoning effort for this call (OpenRouter models); defaults to the client's setting. 'off' disables it. */
+  reasoning?: 'off' | 'minimal' | 'low' | 'medium' | 'high';
+  /** Reply token limit for this call, hidden reasoning included; defaults to the client's setting. */
+  maxTokens?: number;
 }
 
 export interface ClientOptions {
@@ -74,7 +84,7 @@ export class LlmClient {
   private opts: Required<ClientOptions>;
   private keys = new Map<ApiName, string>();
   /** Features a model rejected, so later calls skip them. */
-  private unsupported = new Map<string, Set<'schema' | 'reasoning'>>();
+  private unsupported = new Map<string, Set<'schema' | 'reasoning' | 'cache'>>();
   private inFlight = new Map<ApiName, number>();
   private waiting = new Map<ApiName, (() => void)[]>();
 
@@ -121,24 +131,19 @@ export class LlmClient {
       const off = this.unsupported.get(req.model) ?? new Set();
       const body: Record<string, unknown> = {
         model: req.model,
-        messages: [
-          {
-            role: 'system',
-            // Anthropic needs an explicit cache breakpoint, and Gemini honours one;
-            // the rules text is identical on every call, so it is worth caching.
-            content: ep.openrouter && /^(anthropic|google)\//.test(req.model)
-              ? [{ type: 'text', text: req.system, cache_control: { type: 'ephemeral' } }]
-              : req.system,
-          },
-          { role: 'user', content: req.user },
-        ],
-        max_tokens: this.opts.maxTokens,
+        ...promptBody(req, ep.openrouter && !off.has('cache') ? cacheStyle(req.model) : 'auto'),
+        max_tokens: req.maxTokens ?? this.opts.maxTokens,
       };
-      if (ep.openrouter) body.usage = { include: true };
+      if (ep.openrouter) {
+        body.usage = { include: true };
+        if (req.session) body.session_id = req.session;
+      }
       if (!off.has('schema')) {
         body.response_format = { type: 'json_schema', json_schema: { name: req.schemaName, strict: true, schema: req.schema } };
       }
-      if (ep.openrouter && !off.has('reasoning')) body.reasoning = { effort: req.reasoning ?? this.opts.reasoningEffort };
+      if (ep.openrouter && !off.has('reasoning')) {
+        body.reasoning = req.reasoning === 'off' ? { enabled: false } : { effort: req.reasoning ?? this.opts.reasoningEffort };
+      }
 
       let res: Response;
       try {
@@ -161,6 +166,7 @@ export class LlmClient {
         // A 400 usually means the model rejected an optional feature: drop one and retry.
         if (res.status === 400 || res.status === 404 || res.status === 422) {
           const drop = !off.has('reasoning') && ep.openrouter && /reason|effort|thinking/i.test(apiError) ? 'reasoning'
+            : !off.has('cache') && ep.openrouter && /cache/i.test(apiError) ? 'cache'
             : !off.has('schema') ? 'schema'
             : !off.has('reasoning') && ep.openrouter ? 'reasoning' : null;
           if (!drop) break;
@@ -197,12 +203,56 @@ export class LlmClient {
     const cost = ep.openrouter
       ? (Number(usage?.cost) || 0) + (Number(usage?.cost_details?.upstream_inference_cost) || 0)
       : (inTok * ep.price[0] + outTok * ep.price[1]) / 1e6;
-    const m = (this.usage.byModel[model] ??= { calls: 0, costUsd: 0, promptTokens: 0, completionTokens: 0, cachedTokens: 0, reasoningTokens: 0 });
+    const m = (this.usage.byModel[model] ??= { calls: 0, costUsd: 0, promptTokens: 0, completionTokens: 0, cachedTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0 });
     m.calls++; m.costUsd += cost; m.promptTokens += inTok; m.completionTokens += outTok;
     m.cachedTokens = (m.cachedTokens ?? 0) + (usage?.prompt_tokens_details?.cached_tokens ?? 0);
+    m.cacheWriteTokens = (m.cacheWriteTokens ?? 0) + (usage?.prompt_tokens_details?.cache_write_tokens ?? 0);
     m.reasoningTokens = (m.reasoningTokens ?? 0) + (usage?.completion_tokens_details?.reasoning_tokens ?? 0);
     this.usage.calls++; this.usage.costUsd += cost;
   }
+}
+
+export type CacheStyle = 'marks' | 'chunks' | 'explicit' | 'auto';
+
+/** A Gemini cache mark moves forward once every this many history entries. */
+const CHUNK = 8;
+
+/** How a model's prompt cache is told what to keep; each choice was checked against the live APIs.
+ *  - marks: Anthropic caches nothing unless blocks are marked; it reads back whatever was marked
+ *    before and bills a write only for what is new.
+ *  - chunks: Gemini uses a single mark and bills a write for everything before it each time the mark
+ *    moves, so the mark advances in steps; entries after it are sent uncached until the next step.
+ *  - explicit: left alone, OpenAI caches only the rules and bills a cache write (1.25x) for the rest of
+ *    every prompt, report included; its explicit mode caches exactly what is marked instead.
+ *  - auto: the rest (DeepSeek, plain OpenAI-compatible APIs) cache a repeated prefix on their own. */
+export function cacheStyle(model: string): CacheStyle {
+  return /^~?anthropic\//.test(model) ? 'marks' : /^~?google\//.test(model) ? 'chunks'
+    : /^~?openai\//.test(model) ? 'explicit' : 'auto';
+}
+
+/** The prompt part of a request body. The order is what makes caching work: the rules, then the
+ *  history that only grows, then this call's own text, so everything up to the previous call's last
+ *  entry is a prefix the provider has already seen. */
+export function promptBody(req: Pick<ChatRequest, 'system' | 'user' | 'history' | 'historySeen'>, style: CacheStyle): Record<string, unknown> {
+  const history = req.history ?? [];
+  if (style === 'auto') {
+    return { messages: [{ role: 'system', content: req.system }, { role: 'user', content: history.join('') + req.user }] };
+  }
+  const mark = style === 'explicit' ? { prompt_cache_breakpoint: { mode: 'explicit' } } : { cache_control: { type: 'ephemeral' } };
+  // One block per entry, never regrouped, with a mark on the newest entry (cached for the next call)
+  // and one where the previous call's mark was (read back now). The report after them is never cached.
+  const last = history.length - 1, seen = (req.historySeen ?? 0) - 1;
+  // Entry 0 is the log's heading, so entry i is the i-th line and a step ends on a multiple of CHUNK.
+  const step = Math.floor(last / CHUNK) * CHUNK;
+  const marked = (i: number) => (style === 'chunks' ? i === step && step > 0 : i === last || i === seen);
+  const blocks = history.map((text, i) => ({ type: 'text', text, ...(marked(i) ? mark : {}) }));
+  return {
+    ...(style === 'explicit' ? { prompt_cache_options: { mode: 'explicit' } } : {}),
+    messages: [
+      { role: 'system', content: [{ type: 'text', text: req.system, ...mark }] },
+      { role: 'user', content: [...blocks, { type: 'text', text: req.user }] },
+    ],
+  };
 }
 
 /** Pull the first JSON object out of a reply, tolerating code fences and chatter. */

@@ -10,6 +10,13 @@ const getJson = async path => {
   return res.json();
 };
 
+/** The command an outside agent runs to take a seat. A bare `join` goes to the default server address and to
+ *  the first match that is waiting, so the address and the match id are added only when they are needed. */
+function joinCommand(id, first) {
+  const here = location.origin;
+  return `node src/play.ts join --name <name>${here === 'http://127.0.0.1:4747' ? '' : ` --server ${here}`}${first ? '' : ` --match ${id}`}`;
+}
+
 export class MatchView {
   constructor(world, hud) {
     this.world = world;
@@ -29,6 +36,10 @@ export class MatchView {
     this.hasThoughts = false; // LLM agents write no thoughts; scripted bots do
     this.budget = null;       // live matches: { costUsd, maxCostUsd, paused } as the server last reported it
     this.stopping = false;    // the spectator asked for the match to end; waiting for the server to close it
+    this.lobby = null;        // matches with open seats: { waiting, deadlineSec, avatars, teams } as the server last reported it
+    this.seatInfo = null;     // for the waiting room: the model teams that will also play, and whether starting spends money
+    this.seatInfoAsked = false;
+    this.lastFrameAt = 0;     // when the newest live frame arrived: about when the agents were asked for their next move
     this.indexed = 0;
     this.es?.close(); this.es = null;
     clearTimeout(this.introTimer);
@@ -52,6 +63,7 @@ export class MatchView {
       try { entry = (await getJson('/api/replays')).find(r => r.id === id) ?? null; } catch { /* fall through */ }
       if (gen !== this.gen) return;
       if (entry && !entry.live) return this._useReplay(await getJson(`/api/replays/${encodeURIComponent(id)}`), gen);
+      if (entry?.lobby?.waiting) this.lobby = entry.lobby; // a match with open seats that has not started: straight to its waiting room
       this._connect(gen, !entry || !entry.teams?.length);
     } catch (e) {
       if (gen !== this.gen) return;
@@ -85,14 +97,24 @@ export class MatchView {
   _connect(gen, drafting) {
     this.live = true;
     const draftNote = 'Each team leader is picking a partner and writing its briefing. The garden opens when all of them are done.';
-    this.hud.showMessage(drafting ? 'Drafting…' : 'Connecting…', drafting ? draftNote : '', { spinner: true });
+    if (this.lobby?.waiting) this._waitingRoom();
+    else this.hud.showMessage(drafting ? 'Drafting…' : 'Connecting…', drafting ? draftNote : '', { spinner: true });
     const es = this.es = new EventSource(`/api/live/${encodeURIComponent(this.id)}`);
     let n = 0; // index of the next frame on this connection (the server resends every frame after a reconnect)
     es.onopen = () => {
       if (gen !== this.gen) return;
       n = 0;
-      if (!this.header) this.hud.showMessage('Drafting…', draftNote, { spinner: true });
+      if (!this.header && !this.lobby?.waiting) this.hud.showMessage('Drafting…', draftNote, { spinner: true });
     };
+    // Open seats: sent on connect, whenever a seat is taken, and when the match starts (waiting: false).
+    es.addEventListener('lobby', e => {
+      if (gen !== this.gen) return;
+      const was = !!this.lobby?.waiting;
+      this.lobby = JSON.parse(e.data);
+      if (this.header) return;
+      if (this.lobby.waiting) this._waitingRoom();
+      else if (was || this.hud.veilKind() === 'lobby') this.hud.showMessage('The match is starting…', this.seatInfo?.paid ? draftNote : '', { spinner: true });
+    });
     es.addEventListener('header', e => {
       if (gen !== this.gen || this.header) return;
       this._setHeader(JSON.parse(e.data));
@@ -102,6 +124,7 @@ export class MatchView {
       const frame = JSON.parse(e.data);
       const i = n++;
       if (i < this.frames.length) return; // already have it
+      this.lastFrameAt = performance.now();
       this._push(frame);
       if (this.frames.length === 1) this._first();
       else this._arrived();
@@ -155,6 +178,38 @@ export class MatchView {
     };
   }
 
+  /** Shows (or refreshes) the waiting room of a match whose open seats are still being taken. */
+  _waitingRoom() {
+    const info = this.seatInfo;
+    this.hud.showWaitingRoom({
+      id: this.id, lobby: this.lobby, modelTeams: info?.modelTeams ?? null, rosters: info?.rosters ?? null, mock: !!info?.mock,
+      paid: info ? info.paid : true, // until we know better, starting takes two clicks
+      command: joinCommand(this.id, info?.first ?? true),
+    }, { onStart: () => this.post('start') });
+    if (!this.seatInfoAsked) { this.seatInfoAsked = true; this._loadSeatInfo(this.gen); }
+  }
+
+  /** The waiting room also shows the model teams and whether starting spends money; the lobby event carries neither. */
+  async _loadSeatInfo(gen) {
+    let info = { modelTeams: [], rosters: null, mock: false, paid: true, first: true };
+    try {
+      const [seats, presets, replays] = await Promise.all([getJson('/api/seats'), getJson('/api/presets'), getJson('/api/replays')]);
+      const mine = seats.matches?.find(m => m.id === this.id), entry = replays.find(r => r.id === this.id);
+      const preset = presets.presets?.find(p => p.name === (mine?.preset ?? entry?.preset));
+      const modelTeams = (mine?.modelTeams ?? []).map(name => { const t = preset?.teams?.find(x => x.name === name); return { name, color: t?.color, tag: t?.tag ?? '' }; });
+      const rosters = Object.fromEntries((preset?.teams ?? []).map(t => [t.key, t])); // for the model leader of a mixed team
+      if (mine && entry) info = { modelTeams, rosters, mock: !!entry.mock, paid: !entry.mock && modelTeams.length > 0, first: seats.matches[0].id === this.id };
+    } catch { /* keep the cautious defaults */ }
+    if (gen !== this.gen) return;
+    this.seatInfo = info;
+    if (this.lobby?.waiting && !this.header) this._waitingRoom();
+  }
+
+  /** For the "thinking" chip: how long guests have per move, and about when this tick's question went out. */
+  _waitInfo() {
+    return this.lobby?.deadlineSec ? { deadlineSec: this.lobby.deadlineSec, since: this.lastFrameAt || performance.now() } : null;
+  }
+
   _setHeader(header) {
     this.header = header;
     this.world.setHeader(header);
@@ -167,7 +222,7 @@ export class MatchView {
     const was = !!this.budget?.paused;
     this.budget = { costUsd: Number(b.costUsd) || 0, maxCostUsd: Number(b.maxCostUsd) || 0, paused: !!b.paused };
     if (this.budget.paused) { clearTimeout(this.waitTimer); this.hud.waiting(false); }
-    else if (was && this.live && this.playing && !this.animating && this.cur >= this.frames.length - 1) this.hud.waiting(true, this.frames[this.cur]);
+    else if (was && this.live && this.playing && !this.animating && this.cur >= this.frames.length - 1) this.hud.waiting(true, this.frames[this.cur], this._waitInfo());
     this.controls?.sync(this);
   }
 
@@ -311,7 +366,7 @@ export class MatchView {
       this.hud.transport(this);
       clearTimeout(this.waitTimer);
       const gen = this.gen;
-      this.waitTimer = setTimeout(() => { if (gen === this.gen && this.live && this.playing && !this.animating && !this.budget?.paused && this.cur >= this.frames.length - 1) this.hud.waiting(true, this.frames[this.cur]); }, 1100);
+      this.waitTimer = setTimeout(() => { if (gen === this.gen && this.live && this.playing && !this.animating && !this.budget?.paused && this.cur >= this.frames.length - 1) this.hud.waiting(true, this.frames[this.cur], this._waitInfo()); }, 1100);
       return;
     }
     this._finish();

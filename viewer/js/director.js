@@ -10,7 +10,7 @@
 
 import * as THREE from 'three';
 import * as B from './build.js';
-import { clamp, lerp, ease, teamColor } from './util.js';
+import { clamp, lerp, ease, teamColor, agentLabel } from './util.js';
 
 const V = () => new THREE.Vector3();
 const chest = ch => V().set(ch.root.position.x, ch.root.position.y + ch.tilt.position.y + ch.height * 0.5, ch.root.position.z);
@@ -25,6 +25,9 @@ export function playTick(w, prev, frame, hooks) {
   const teams = Object.fromEntries(w.header.teams.map(t => [t.id, t]));
   const teamOf = Object.fromEntries(w.header.agents.map(a => [a.id, a.team]));
   const tname = id => teams[id]?.name ?? String(id ?? '');
+  // An agent in a callout: "Rex (X1)" when it has a name of its own, otherwise its id.
+  const infoOf = Object.fromEntries(w.header.agents.map(a => [a.id, a]));
+  const nm = id => (infoOf[id] ? agentLabel(infoOf[id]) : String(id ?? ''));
   const tcolors = id => { const c = teamColor(teams[id]?.color); return [c.main, c.soft, '#ffffff', c.dark]; };
   const free = {}, hp = {}, prevPos = {}, bhp = {}, baseT = {};
   for (const a of prev.agents) { free[a.id] = 0; hp[a.id] = a.hp; prevPos[a.id] = [a.x, a.y]; }
@@ -148,7 +151,7 @@ export function playTick(w, prev, frame, hooks) {
             burst(ch.root.position);
             w.text(crown(ch), 'warp!', 'gate');
             for (const g of [from, to]) if (g) w.setGateCooldown(g[0], g[1], cfg.gateCooldown ?? 0);
-            hooks.banner({ kind: 'gate', minor: true, icon: 'gate', title: `${id} takes gate ${gate?.name ?? ''}`.trim(), sub: 'In one gate, out of its partner', team: teamOf[id] });
+            hooks.banner({ kind: 'gate', minor: true, icon: 'gate', title: `${nm(id)} takes gate ${gate?.name ?? ''}`.trim(), sub: 'In one gate, out of its partner', team: teamOf[id] });
           },
           update(k) { ch.a.spin = (1 - k) * Math.PI * 2; ch.a.grow = 0.1 + 0.9 * ease.outBack(k); ch.a.lift = 0.3 * (1 - k); },
           end() { ch.a.spin = 0; ch.a.grow = 1; ch.a.lift = 0; },
@@ -326,7 +329,7 @@ export function playTick(w, prev, frame, hooks) {
             for (const [bx, by] of d.bushes ?? []) { w.setTile(bx, by, '.'); w.fx.debris(w.tilePos(bx, by), 12, ['#7fcb7a', '#92d688', '#ff9ec7']); }
             for (const f of hurts) f();
             for (const id of hit) { const ch = w.char(id); if (w.tileType(ch.gx, ch.gy) !== 'b') ch.hidden = false; }
-            if (hit.length >= 2) hooks.banner({ kind: 'blast', icon: 'firework', title: 'Hanabi!', sub: `${list(hit)} caught in the blast`, team: teamOf[d.owner] });
+            if (hit.length >= 2) hooks.banner({ kind: 'blast', icon: 'firework', title: 'Hanabi!', sub: `${list(hit.map(nm))} caught in the blast`, team: teamOf[d.owner] });
           },
           update(k) { flash.scale.setScalar(lerp(0.5, 3.6, ease.out(k))); flash.material.opacity = 0.9 * (1 - k); },
           end() { w.despawn(flash); flash.geometry.dispose(); flash.material.dispose(); },
@@ -433,7 +436,7 @@ export function playTick(w, prev, frame, hooks) {
             w.fx.sparkle(V().set(b.x, 0.3, b.z), 14, ['#ffd6e6', '#ffffff', '#ff9ec7']);
             w.text(crown(G), 'rescued!', 'heal');
             hooks.expr(vid, 'happy', 2); if (rid) hooks.expr(rid, 'happy', 2);
-            hooks.banner({ kind: 'rescue', icon: 'rescue', title: 'Rescue!', sub: `${rid} pulls ${vid} to safety`, team: teamOf[rid] });
+            hooks.banner({ kind: 'rescue', icon: 'rescue', title: 'Rescue!', sub: `${nm(rid)} pulls ${nm(vid)} to safety`, team: teamOf[rid] });
           },
         });
         tl.add(t0 + 0.62, 0.2, { update(k) { G.a.squash = lerp(0.7, 1, ease.outBack(k)); }, end() { G.a.squash = 1; } });
@@ -562,7 +565,7 @@ export function playTick(w, prev, frame, hooks) {
           if (how === 'overtime') { w.fx.debris(p, 5, ['#ff8a3d', '#ffd166', '#6f6470'], { up: 1.6, spread: 0.8, size: 0.12 }); return; }
           w.fx.debris(p, 9, [b.colors.main, b.colors.dark, '#fff6e6'], { up: 2.4, spread: 1.2 });
           w.fx.dust(p, 5);
-          if (first) hooks.banner({ kind: 'alarm', icon: 'base', title: `${tname(b.team)} base under attack`, sub: `${by ? `${by} hits it` : 'Caught in a blast'} · ${after} of ${b.maxHp} HP left`, team: b.team });
+          if (first) hooks.banner({ kind: 'alarm', icon: 'base', title: `${tname(b.team)} base under attack`, sub: `${by ? `${nm(by)} hits it` : 'Caught in a blast'} · ${after} of ${b.maxHp} HP left`, team: b.team });
         };
         let done;
         if (how === 'bonk' && A) {
@@ -631,7 +634,7 @@ export function playTick(w, prev, frame, hooks) {
             w.text(crown(ch), 'FLAG!', 'pow');
             ch.setFace('happy', 1.4); hooks.expr(id, 'smug', 1.8);
             hooks.flag({ carrier: id, home: false });
-            hooks.banner({ kind: 'flag', icon: 'flag', title: `${id} takes the flag`, sub: `${tname(teamOf[id])} must carry it into its own base`, team: teamOf[id] });
+            hooks.banner({ kind: 'flag', icon: 'flag', title: `${nm(id)} takes the flag`, sub: `${tname(teamOf[id])} must carry it into its own base`, team: teamOf[id] });
           },
         });
         free[id] = t0 + 0.34; flagT = t0 + 0.34;
@@ -651,7 +654,7 @@ export function playTick(w, prev, frame, hooks) {
             w.text(V().set(to.x, to.y + 1, to.z), 'dropped!', 'miss');
             hooks.flag({ carrier: null, home: false });
             const why = { bonked: 'was bonked', knocked_out: 'was knocked out', stranded: 'fell in the water' }[d.reason] ?? 'let go';
-            hooks.banner({ kind: 'drop', icon: 'flag', title: 'Flag dropped', sub: `${id ?? 'The carrier'} ${why}; anyone can grab it`, team: teamOf[id] });
+            hooks.banner({ kind: 'drop', icon: 'flag', title: 'Flag dropped', sub: `${id ? nm(id) : 'The carrier'} ${why}; anyone can grab it`, team: teamOf[id] });
           },
         });
         flagT = t0 + 0.42;
@@ -675,7 +678,7 @@ export function playTick(w, prev, frame, hooks) {
             w.text(crown(G), 'caught!', 'heal');
             hooks.expr(tid, 'happy', 1.6);
             hooks.flag({ carrier: tid, home: false });
-            hooks.banner({ kind: 'pass', icon: 'pass', title: 'Pass!', sub: `${aid} throws the flag to ${tid}`, team: teamOf[aid] });
+            hooks.banner({ kind: 'pass', icon: 'pass', title: 'Pass!', sub: `${nm(aid)} throws the flag to ${nm(tid)}`, team: teamOf[aid] });
           },
         });
         tl.add(t0 + 0.64, 0.25, { update(k) { G.a.lift = Math.sin(Math.PI * k) * 0.18; }, end() { G.a.lift = 0; } });
@@ -699,7 +702,7 @@ export function playTick(w, prev, frame, hooks) {
             w.fx.dust(to, 6);
             w.text(V().set(to.x, to.y + 1, to.z), 'miss', 'miss');
             hooks.flag({ carrier: null, home: false });
-            hooks.banner({ kind: 'drop', minor: true, icon: 'pass', title: 'Pass missed', sub: `${aid}'s throw${d.target ? ` to ${d.target}` : ''} falls short`, team: teamOf[aid] });
+            hooks.banner({ kind: 'drop', minor: true, icon: 'pass', title: 'Pass missed', sub: `${nm(aid)}'s throw${d.target ? ` to ${nm(d.target)}` : ''} falls short`, team: teamOf[aid] });
           },
         });
         free[aid] = t0 + 0.46; flagT = t0 + 0.64;
@@ -724,7 +727,7 @@ export function playTick(w, prev, frame, hooks) {
             w.text(V().set(c.x, c.y + 0.8, c.z), 'KABOOM!', 'pow big');
             for (const f of hurts) f();
             hooks.flag({ carrier: null, home: false, gone: true, why: 'exploded', heat: 0, heatTeam: null });
-            hooks.banner({ kind: 'boom', icon: 'fuse', title: 'The flag blows up!', sub: `${tname(d.team)} held it too long${hit.length ? ` · ${list(hit)} hit` : ''}`, team: d.team });
+            hooks.banner({ kind: 'boom', icon: 'fuse', title: 'The flag blows up!', sub: `${tname(d.team)} held it too long${hit.length ? ` · ${list(hit.map(nm))} hit` : ''}`, team: d.team });
           },
           update(k) { flash.scale.setScalar(lerp(0.5, 4.2, ease.out(k))); flash.material.opacity = 0.95 * (1 - k); },
           end() { w.despawn(flash); flash.geometry.dispose(); flash.material.dispose(); },
@@ -826,8 +829,8 @@ export function playTick(w, prev, frame, hooks) {
             const cause = String(d.cause ?? '').trim();
             const when = back === null ? 'out for good' : `back in ${back} tick${back === 1 ? '' : 's'}`;
             hooks.banner(first
-              ? { kind: 'first', icon: 'blossom', title: 'First knock-out', sub: `${id}${cause ? `: ${cause}` : ''} · ${when}`, team: teamOf[id] }
-              : { kind: 'ko', icon: 'ghost', title: `${id} knocked out`, sub: `${cause ? `${cause} · ` : ''}${when}`, team: teamOf[id] });
+              ? { kind: 'first', icon: 'blossom', title: 'First knock-out', sub: `${nm(id)}${cause ? `: ${cause}` : ''} · ${when}`, team: teamOf[id] }
+              : { kind: 'ko', icon: 'ghost', title: `${nm(id)} knocked out`, sub: `${cause ? `${cause} · ` : ''}${when}`, team: teamOf[id] });
           },
           update(k) {
             if (k < 0.4) {
@@ -877,7 +880,7 @@ export function playTick(w, prev, frame, hooks) {
               w.particles.emit({ x: to.x, y: to.y + 0.05, z: to.z, life: 0.5, size: 0.3, sizeEnd: 1.8, color: tcolors(teamOf[id])[0], alpha: 0.9, shape: 3, rot: 0 });
               w.text(crown(ch), 'back!', 'heal');
               ch.setFace('happy', 1.5); hooks.expr(id, 'happy', 1.8);
-              hooks.banner({ kind: 'respawn', minor: true, icon: 'respawn', title: `${id} is back`, sub: `Respawned at the ${tname(teamOf[id])} base`, team: teamOf[id] });
+              hooks.banner({ kind: 'respawn', minor: true, icon: 'respawn', title: `${nm(id)} is back`, sub: `Respawned at the ${tname(teamOf[id])} base`, team: teamOf[id] });
             }
             ch.a.squash = lerp(0.6, 1, ease.outBack((k - 0.6) / 0.4));
           },

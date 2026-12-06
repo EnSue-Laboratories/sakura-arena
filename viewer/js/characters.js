@@ -1,17 +1,19 @@
 // The voxel characters and their procedural animation.
-// Eight come from GLB files (see assets/CREDITS.md); the two Agnes characters are
+// Thirteen come from GLB files (see assets/CREDITS.md); the two Agnes characters are
 // original to this project and are built here from boxes (agnes.js), and so is the
 // plain team-coloured doll that stands in for a character name we have no model for.
+// A guest agent that brought its own picture is drawn as that doll with the picture
+// on all four sides of its head.
 // Every character has one node per movable part with pivots at the joints:
 // body > armA, armB; footA; footB; head > face_open, face_happy, face_tight, hairback | tail | tailL, tailR.
 
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { makeMallet } from './build.js';
-import { buildAgnes, AGNES, UNKNOWN } from './agnes.js';
-import { clamp } from './util.js';
+import { buildAgnes, AGNES, UNKNOWN, PICTURE, PICTURE_HEAD } from './agnes.js';
+import { clamp, avatarUrl } from './util.js';
 
-const GLB = ['fable', 'opus', 'astra', 'sol', 'gemini', 'gemini_s', 'deepseek', 'deepseek_s'];
+const GLB = ['fable', 'opus', 'astra', 'sol', 'gemini', 'gemini_s', 'deepseek', 'deepseek_s', 'kimi', 'glm', 'grok', 'mimo', 'qwen'];
 const KNOWN = [...GLB, ...AGNES];
 const templates = new Map();
 const nativeHeight = new Map();
@@ -28,7 +30,7 @@ function register(name, scene) {
 }
 
 export function loadCharacters() {
-  for (const name of [...AGNES, UNKNOWN]) register(name, buildAgnes(name));
+  for (const name of [...AGNES, UNKNOWN, PICTURE]) register(name, buildAgnes(name));
   const loader = new GLTFLoader();
   // A model file that fails to load is drawn as the stand-in; it does not stop the page.
   return Promise.all(GLB.map(name => new Promise(ok => {
@@ -49,17 +51,56 @@ export function portraitUrl(character, expr = 'neutral') {
   return `assets/portraits/${character}/${expr}.${AGNES.includes(character) ? 'svg' : 'png'}`;
 }
 
+/** A guest's own picture as a square texture with a frame in its team's colour. The picture is untrusted:
+ *  it is only ever drawn (as an image, then as this texture). Until it loads, and if it never does, the square
+ *  shows a plain face on the team's pale colour. */
+function pictureTexture(url, colors) {
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = 256;
+  const g = cv.getContext('2d');
+  const tex = new THREE.CanvasTexture(cv);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const paint = im => {
+    g.fillStyle = colors.soft; g.fillRect(0, 0, 256, 256);
+    if (im) { // centre crop to a square
+      const side = Math.min(im.naturalWidth, im.naturalHeight);
+      if (side > 0) g.drawImage(im, (im.naturalWidth - side) / 2, (im.naturalHeight - side) / 2, side, side, 0, 0, 256, 256);
+    } else { // no picture (yet, or it could not be loaded): a plain face, so the doll is never blank
+      g.fillStyle = colors.dark;
+      g.fillRect(70, 88, 34, 50); g.fillRect(152, 88, 34, 50); g.fillRect(100, 176, 56, 14);
+    }
+    g.strokeStyle = colors.main; g.lineWidth = 18; g.strokeRect(0, 0, 256, 256);
+    tex.needsUpdate = true;
+  };
+  paint(null);
+  const im = new Image();
+  im.onload = () => paint(im);
+  im.src = url;
+  return tex;
+}
+const PIC_GEO = new THREE.PlaneGeometry(1, 1);
+const PIC_U = 0.07; // one voxel of the box-built dolls, in scene units
+/** The picture on each side of the doll's head: [x, up, z, turn], in voxel units from the head's pivot. */
+const PIC_SIDES = [[0, PICTURE_HEAD.up, PICTURE_HEAD.front, 0], [0, PICTURE_HEAD.up, -PICTURE_HEAD.front, Math.PI], [PICTURE_HEAD.side, PICTURE_HEAD.up, 0, Math.PI / 2], [-PICTURE_HEAD.side, PICTURE_HEAD.up, 0, -Math.PI / 2]];
+
 const RING_GEO = new THREE.RingGeometry(0.3, 0.43, 28).rotateX(-Math.PI / 2);
 const DISC_GEO = new THREE.CircleGeometry(0.3, 28).rotateX(-Math.PI / 2);
-/** Which way a team looks at the start: towards the middle, never with its back to the camera. */
-const FACING = { nw: Math.PI / 4, ne: -Math.PI / 4, sw: 1.25, se: -1.25 };
+/** Which way an agent looks when it stands at home: from its base towards the middle of the map, but never
+ *  with its back to the camera. `bx`, `bz` is the base's position measured from the centre. */
+const MAX_TURN = 1.25;
+export function homeFacing(bx, bz) {
+  if (!bx && !bz) return Math.PI / 4;
+  return clamp(Math.atan2(-bx, -bz), -MAX_TURN, MAX_TURN);
+}
 
 export class Character {
   constructor(info, colors) {
     this.id = info.id;
     this.info = info;
     this.runner = info.speed > 1;
-    const name = characterName(info.character);
+    // An agent with its own picture is the plain doll in its team's colour, wearing the picture.
+    const picture = avatarUrl(info);
+    const name = picture ? PICTURE : characterName(info.character);
     this.S = HEIGHT / (nativeHeight.get(name) ?? 1); // normalised: every character ends up the same height
     this.phase = (info.id.charCodeAt(0) * 7 + info.id.charCodeAt(1) * 13) % 6.28;
 
@@ -72,7 +113,7 @@ export class Character {
     this.model.scale.setScalar(this.S);
     this.tilt.add(this.model);
     this.mat = new THREE.MeshLambertMaterial({ vertexColors: true });
-    this.tint = name === UNKNOWN ? colors.main : '#ffffff'; // the stand-in wears its team's colour
+    this.tint = name === UNKNOWN || name === PICTURE ? colors.main : '#ffffff'; // the dolls wear their team's colour
     this.mat.color.set(this.tint);
     this.n = {};
     this.model.traverse(o => {
@@ -80,6 +121,20 @@ export class Character {
       if (o.isMesh) { o.material = this.mat; o.castShadow = true; }
     });
     this.faces = ['open', 'happy', 'tight'].map(k => this.n[`face_${k}`]).filter(Boolean);
+    this.picMat = null;
+    if (picture && this.n.head) {
+      // The picture is its face, on every side so it shows whichever way the doll turns. It glows a little,
+      // so it stays readable on the sides the sun does not reach.
+      const tex = pictureTexture(picture, colors);
+      this.picMat = new THREE.MeshLambertMaterial({ map: tex, emissive: '#ffffff', emissiveMap: tex, emissiveIntensity: 0.4 });
+      for (const [x, y, z, turn] of PIC_SIDES) {
+        const side = new THREE.Mesh(PIC_GEO, this.picMat);
+        side.position.set(x * PIC_U, y * PIC_U, z * PIC_U);
+        side.rotation.y = turn;
+        side.scale.setScalar(PICTURE_HEAD.size * PIC_U);
+        this.n.head.add(side);
+      }
+    }
     this.height = HEIGHT;
 
     this.mallet = makeMallet();
@@ -102,7 +157,7 @@ export class Character {
 
     this.mode = 'normal';
     this.hidden = false;
-    this.home = FACING[info.team] ?? Math.PI / 4;
+    this.home = Math.PI / 4; // the world sets the real one once it knows where the team's base is (setHome)
     this.facing = this.home;
     this.root.rotation.y = this.facing;
     this.walkPhase = 0;
@@ -112,6 +167,13 @@ export class Character {
     this.faceTimer = 0;
     this.resetAnim();
     this.setFace('open');
+  }
+
+  /** Where "home" is: the agent turns to face the middle of the map from there. */
+  setHome(bx, bz) {
+    const still = this.facing === this.home;
+    this.home = homeFacing(bx, bz);
+    if (still) { this.facing = this.home; this.root.rotation.y = this.home; }
   }
 
   /** Values the animation cues drive; everything else is derived from mode and time. */
@@ -129,6 +191,7 @@ export class Character {
     if (this.n.footA) this.n.footA.visible = !ghost;
     if (this.n.footB) this.n.footB.visible = !ghost;
     this.mat.color.set(ghost ? '#e4f2ff' : this.tint);
+    this.picMat?.color.set(ghost ? '#e4f2ff' : '#ffffff');
     this.model.traverse(o => { if (o.isMesh) o.castShadow = !ghost; });
     this.faceBase = mode === 'water' ? 'tight' : 'open';
     if (!this.faceTimer) this.setFace(this.faceBase);
@@ -216,6 +279,7 @@ export class Character {
     if (this.flash > 0) this.flash = Math.max(0, this.flash - dt * 4);
     const e = this.flash * 0.6 + (this.mode === 'ghost' ? 0.3 : 0);
     this.mat.emissive.setRGB(e, e * (this.mode === 'ghost' ? 1.05 : 0.92), e * (this.mode === 'ghost' ? 1.25 : 0.95));
+    if (this.picMat) { this.picMat.opacity = op; this.picMat.transparent = op < 0.995; this.picMat.emissiveIntensity = 0.4 + this.flash * 0.5; }
   }
 
   /** Where the name plate goes, above the head (offset from the root). */

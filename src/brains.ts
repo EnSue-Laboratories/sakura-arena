@@ -4,11 +4,12 @@
 import type { Action, ActionType, AgentInfo, Dir, DraftResult, GameConfig, GameState, TeamId, XY } from './types.ts';
 import type { ApiName, TeamRoster } from './config.ts';
 import type { Observation } from './observe.ts';
-import { renderObservation } from './observe.ts';
+import { logLine, renderObservation } from './observe.ts';
 import { DIRS, WAIT, agentAt, baseOf, cheb, inBounds, inZone, isHazard, isStandable, mochiAt, petalsAt } from './engine.ts';
+import { randomUUID } from 'node:crypto';
 import { BudgetError, LlmClient, parseJsonReply } from './llm.ts';
 import type { Lineup } from './prompts.ts';
-import { DECISION_SCHEMA, DRAFT_SCHEMA, agentSystemPrompt, draftPrompts } from './prompts.ts';
+import { DECISION_SCHEMA, DECISION_SCHEMA_PLAN_FIRST, DRAFT_SCHEMA, agentSystemPrompt, draftPrompts } from './prompts.ts';
 import { nextFloat, nextInt, pick } from './rng.ts';
 
 export interface BrainOutput {
@@ -20,10 +21,21 @@ export interface BrainOutput {
   error: string;
 }
 
-export interface Brain { decide(obs: Observation): Promise<BrainOutput> }
+export interface Brain {
+  decide(obs: Observation): Promise<BrainOutput>;
+  /** Told once, before tick 1, the rules and who it is (only seats use this). */
+  begin?(intro: string): void;
+  /** Told each tick it is NOT consulted because it is waiting to respawn. */
+  idle?(obs: Observation): void;
+  /** Told, while its decide() is still open, that every agent able to answer promptly has answered. */
+  hurry?(): void;
+  /** Told the outcome when the match ends. */
+  finish?(summary: string): void;
+}
 
 export interface BrainFactory {
-  draft(team: TeamId, roster: TeamRoster): Promise<DraftResult>;
+  /** `guestPartner` is the name of the outside agent that took this team's partner seat, if one did. */
+  draft(team: TeamId, roster: TeamRoster, guestPartner?: string): Promise<DraftResult>;
   create(me: AgentInfo, mate: AgentInfo, briefing: string, roster: TeamRoster): Brain;
 }
 
@@ -50,6 +62,49 @@ export function normalizeDecision(raw: any, cfg: GameConfig, previousNotes: stri
   };
 }
 
+// ----------------------------------------------------------------- match log
+
+const LOG_HEAD = 'YOUR LOG OF THIS MATCH SO FAR (one line per tick, oldest first):\n';
+
+/** What one agent has lived through this match, one line per tick. Lines are only ever added at the
+ *  end, so each call repeats the previous call's text and the provider's prompt cache can cover it. */
+export class MatchLog {
+  private lines: string[] = [];
+  private chars = 0;
+  private seen = 0;
+  private prev: { obs: Observation; said: { team: string; global: string } } | null = null;
+  private maxChars: number;
+
+  constructor(maxChars: number) { this.maxChars = maxChars; }
+
+  /** Call with every tick's report, before deciding: it closes the previous tick's line. */
+  see(obs: Observation) {
+    // The same tick can be asked twice (a match paused at its spending cap asks again).
+    if (this.prev && obs.tick > this.prev.obs.tick) {
+      const line = logLine(this.prev.obs, obs, this.prev.said) + '\n';
+      this.lines.push(line); this.chars += line.length;
+      if (this.chars > this.maxChars) {
+        // Dropping from the front changes the text every provider has cached, so it is done rarely and in bulk.
+        const dropped = this.lines.splice(0, Math.ceil(this.lines.length / 4));
+        this.chars -= dropped.reduce((n, l) => n + l.length, 0);
+        this.seen = 0;
+      }
+    }
+    if (!this.prev || obs.tick >= this.prev.obs.tick) this.prev = { obs, said: { team: '', global: '' } };
+  }
+
+  /** Call with what the agent sent on the tick last passed to see(). */
+  said(team: string, global: string) { if (this.prev) this.prev.said = { team, global }; }
+
+  /** The log as the entries of a chat request's history, and how many of them the last request carried. */
+  history(): { history: string[]; historySeen: number } {
+    return this.lines.length ? { history: [LOG_HEAD, ...this.lines], historySeen: this.seen } : { history: [], historySeen: 0 };
+  }
+
+  /** Call after a request that carried history() went out. */
+  sent() { this.seen = this.lines.length ? this.lines.length + 1 : 0; }
+}
+
 // ----------------------------------------------------------------- LLM brain
 
 export class LlmBrain implements Brain {
@@ -59,18 +114,34 @@ export class LlmBrain implements Brain {
   private system: string;
   private cfg: GameConfig;
   private reasoning: TeamRoster['reasoning'];
+  private maxTokens: number | undefined;
+  private log: MatchLog | null;
+  private schema: object;
+  private session = randomUUID();
 
-  constructor(client: LlmClient, api: ApiName, model: string, system: string, cfg: GameConfig, reasoning?: TeamRoster['reasoning']) {
-    this.client = client; this.api = api; this.model = model; this.system = system; this.cfg = cfg; this.reasoning = reasoning;
+  constructor(client: LlmClient, api: ApiName, model: string, system: string, cfg: GameConfig, roster?: Pick<TeamRoster, 'reasoning' | 'maxTokens' | 'planFirst'>) {
+    this.client = client; this.api = api; this.model = model; this.system = system; this.cfg = cfg;
+    this.reasoning = roster?.reasoning; this.maxTokens = roster?.maxTokens;
+    this.schema = roster?.planFirst ? DECISION_SCHEMA_PLAN_FIRST : DECISION_SCHEMA;
+    this.log = cfg.matchLog ? new MatchLog(cfg.logMaxChars) : null;
   }
 
+  /** A tick spent waiting to respawn still goes in the log: the agent hears chat and announcements. */
+  idle(obs: Observation) { this.log?.see(obs); }
+
   async decide(obs: Observation): Promise<BrainOutput> {
+    this.log?.see(obs);
     try {
-      const reply = await this.client.chat({
-        api: this.api, model: this.model, system: this.system, user: renderObservation(obs),
-        schemaName: 'decision', schema: DECISION_SCHEMA, reasoning: this.reasoning,
+      const past = this.log?.history();
+      const user = this.log ? `${past!.history.length ? '\nTHIS TICK:\n' : ''}${renderObservation(obs, { recent: false })}` : renderObservation(obs);
+      const call = this.client.chat({
+        api: this.api, model: this.model, system: this.system, user, ...past, session: this.session,
+        schemaName: 'decision', schema: this.schema, reasoning: this.reasoning, maxTokens: this.maxTokens,
       });
-      return normalizeDecision(parseJsonReply(reply), this.cfg, obs.notes);
+      this.log?.sent();
+      const out = normalizeDecision(parseJsonReply(await call), this.cfg, obs.notes);
+      this.log?.said(out.teamChat, out.globalChat);
+      return out;
     } catch (e) {
       if (e instanceof BudgetError) throw e;
       // Timeouts and broken replies cost the agent its turn, nothing more.
@@ -81,22 +152,23 @@ export class LlmBrain implements Brain {
 
 export function llmFactory(client: LlmClient, cfg: GameConfig, lineup: Lineup): BrainFactory {
   return {
-    async draft(team, roster) {
-      const { system, user } = draftPrompts(cfg, lineup, team, roster);
+    async draft(team, roster, guestPartner) {
+      const { system, user } = draftPrompts(cfg, lineup, team, roster, guestPartner);
       try {
-        const raw = parseJsonReply(await client.chat({ api: roster.api, model: roster.flagship, system, user, schemaName: 'draft', schema: DRAFT_SCHEMA, reasoning: roster.reasoning }));
+        const raw = parseJsonReply(await client.chat({ api: roster.api, model: roster.flagship, system, user, schemaName: 'draft', schema: DRAFT_SCHEMA, reasoning: roster.reasoning, maxTokens: roster.maxTokens }));
         return {
-          pick: raw?.pick === 'twin' ? 'twin' : 'runner',
+          pick: guestPartner ? 'guest' : raw?.pick === 'twin' ? 'twin' : 'runner',
           briefing: str(raw?.briefing, cfg.briefingMaxLen),
           thought: '',
-          error: raw?.pick === 'twin' || raw?.pick === 'runner' ? '' : 'no valid pick; defaulted to runner',
+          error: guestPartner || raw?.pick === 'twin' || raw?.pick === 'runner' ? '' : 'no valid pick; defaulted to runner',
         };
       } catch (e) {
         if (e instanceof BudgetError) throw e;
-        return { pick: 'runner', briefing: '', thought: '', error: `draft failed (${(e as Error).message}); defaulted to runner` };
+        return guestPartner ? { pick: 'guest', briefing: '', thought: '', error: `briefing failed (${(e as Error).message})` }
+          : { pick: 'runner', briefing: '', thought: '', error: `draft failed (${(e as Error).message}); defaulted to runner` };
       }
     },
-    create: (me, mate, briefing, roster) => new LlmBrain(client, roster.api, me.model, agentSystemPrompt(cfg, lineup, me, mate, briefing), cfg, roster.reasoning),
+    create: (me, mate, briefing, roster) => new LlmBrain(client, roster.api, me.model, agentSystemPrompt(cfg, lineup, me, mate, briefing, roster.planFirst), cfg, roster),
   };
 }
 
@@ -256,8 +328,8 @@ export class ScriptedBrain implements Brain {
 
 export function scriptedFactory(seed: number): BrainFactory {
   return {
-    async draft(team, roster) {
-      const pick = team === 'nw' || team === 'se' ? 'runner' : 'twin';
+    async draft(team, roster, guestPartner) {
+      const pick = guestPartner ? 'guest' : team === 'nw' || team === 'se' ? 'runner' : 'twin';
       return { pick, briefing: `Scripted ${roster.name} bot: get the flag home, bonk their carrier, pull me out if I fall in.`, thought: `Scripted draft: ${pick}.`, error: '' };
     },
     create: me => new ScriptedBrain(me, seed),

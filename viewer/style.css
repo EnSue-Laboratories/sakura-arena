@@ -114,13 +114,25 @@ body[data-view="lobby"] #stage, body[data-view="lobby"] #overlay { visibility: h
 .team-pick legend { font-weight: 700; font-size: 12.5px; color: var(--ink-soft); padding: 0; margin-bottom: 4px; }
 .team-pick legend small { font-weight: 600; color: var(--ink-faint); margin-left: 6px; }
 .team-pick.bad legend small { color: var(--bad); font-weight: 800; }
-.team-opt { display: flex; align-items: center; gap: 8px; padding: 6px 9px; margin: 4px 0; border-radius: 12px; border: 1.5px solid var(--line); border-left: 5px solid var(--team); background: #fff; cursor: pointer; }
-.team-opt:has(input:checked) { background: var(--team-soft); border-color: var(--team); }
+.team-opt { display: flex; align-items: center; gap: 6px; padding: 0 7px 0 0; margin: 4px 0; border-radius: 12px; border: 1.5px solid var(--line); border-left: 5px solid var(--team); background: #fff; }
+.team-opt.on { background: var(--team-soft); border-color: var(--team); }
+.team-main { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; padding: 6px 0 6px 9px; cursor: pointer; }
 .team-opt input { width: 16px; height: 16px; accent-color: var(--team-dark); flex: none; }
+/* opens the team's partner seat to a guest agent */
+.partner-opt { flex: none; display: inline-flex; align-items: center; gap: 3px; padding: 2px 7px 2px 5px; border-radius: 999px; border: 1.5px solid transparent; font-size: 10.5px; font-weight: 700; color: var(--ink-soft); cursor: pointer; white-space: nowrap; }
+.partner-opt input { width: 13px; height: 13px; margin: 0; }
+.partner-opt .ic { width: 12px; height: 12px; }
+.partner-opt.on { background: #fff; border-color: var(--team); color: var(--team-dark); }
+.team-opt:not(.on) .partner-opt { opacity: 0.35; cursor: default; }
 .team-tag { flex: none; width: 22px; height: 22px; border-radius: 7px; background: var(--team); color: #fff; font-weight: 800; font-size: 12px; display: grid; place-items: center; }
 .team-text { min-width: 0; }
 .team-text b { display: block; color: var(--team-dark); line-height: 1.15; }
 .team-text small { display: block; color: var(--ink-soft); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.guest-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 8px; }
+.guest-row .field { margin: 0; }
+.guest-info { margin: 6px 0 0; font-size: 12px; line-height: 1.35; }
+.m-team small { display: inline; font-size: 11px; }
+.badge.live .ic { width: 13px; height: 13px; vertical-align: -2px; }
 .warn { background: #fff1dc; border: 1.5px solid #f5b25c; color: #8a4a05; padding: 9px 12px; border-radius: 12px; margin: 10px 0; font-weight: 600; }
 .error { background: #ffe3e8; border: 1.5px solid #f08da0; color: #a01f3a; padding: 9px 12px; border-radius: 12px; margin: 10px 0; }
 #start-btn { width: 100%; margin-top: 8px; padding: 11px 16px; font-size: 15px; }
@@ -241,6 +253,34 @@ body[data-view="lobby"] #stage, body[data-view="lobby"] #overlay { visibility: h
 .tpanel.sw { bottom: 8px; left: 10px; }
 .tpanel.se { bottom: 8px; right: 10px; }
 .tpanel.sw, .tpanel.se { border-top-width: 1px; border-bottom: 5px solid var(--team); }
+/* five to eight teams: a column of compact panels down each side, on the side of the map the team's base is on */
+#match.many { --col-w: clamp(200px, 16.6vw, 244px); }
+#panels.cols .pcol { position: absolute; top: 64px; bottom: 8px; width: var(--col-w); display: flex; flex-direction: column; gap: 6px; pointer-events: none !important; }
+#panels.cols .pcol > * { pointer-events: auto; }
+.pcol.west { left: 10px; }
+.pcol.east { right: 10px; }
+#panels.cols .tpanel { position: static; width: auto; flex: none; zoom: var(--pz, 1); }
+/* four panels in a column: compact rows, and no caption line (the bots' captions are in History > Thoughts) */
+#panels.dense .tpanel { padding: 4px 8px 5px; gap: 2px; border-top-width: 4px; }
+#panels.dense .tp-tag { width: 21px; height: 21px; border-radius: 7px; font-size: 12.5px; }
+#panels.dense .tp-name b { font-size: 13.5px; }
+#panels.dense .cap { width: 16px; height: 16px; }
+#panels.dense .tp-agents { gap: 1px; }
+#panels.dense .agent { grid-template-columns: 31px minmax(0, 1fr); column-gap: 6px; padding: 1px 3px; }
+#panels.dense .face { width: 31px; height: 31px; }
+#panels.dense .hpbar { height: 9px; margin: 1px 0; }
+#panels.dense .hpbar > span { line-height: 9px; font-size: 8.5px; }
+#panels.dense .l1 { height: 15px; }
+#panels.dense .l3 { height: 14px; font-size: 10.5px; }
+#panels.dense .thought { display: none; }
+#panels.dense .tchat { padding: 2px 7px; font-size: 11px; }
+#panels.dense .tchat .text { -webkit-line-clamp: 1; }
+#scoreline.many { gap: 5px; padding: 0 8px; }
+#scoreline.many .sc { gap: 2px; }
+#scoreline.many .sc b { width: 16px; height: 16px; font-size: 10px; border-radius: 5px; }
+#scoreline.many .sc .pip { width: 7px; height: 7px; box-shadow: inset 0 0 0 1.5px var(--team); }
+#match.many .fuse .segs { display: none; } /* eight score chips leave no room for the fuse's segments: the number stays */
+#match.many #hist-tabs .tab { padding: 4px 7px; }
 .tpanel.out { filter: saturate(0.3); opacity: 0.78; }
 .tpanel.scored { animation: scored 0.9s; }
 .tp-head { display: flex; align-items: center; gap: 7px; }
@@ -250,7 +290,8 @@ body[data-view="lobby"] #stage, body[data-view="lobby"] #overlay { visibility: h
 /* petals the team has picked up all match (a tie-break), next to its captures */
 .tp-col { flex: none; display: inline-flex; align-items: center; gap: 2px; height: 18px; padding: 0 6px 0 4px; border-radius: 999px; background: var(--team-soft); color: var(--team-dark); font-size: 11px; font-variant-numeric: tabular-nums; }
 .tp-col .ic { width: 12px; height: 12px; }
-.tp-name small { color: var(--ink-soft); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 0 100 auto; min-width: 0; } /* the provider gives way before the name does */
+.tp-name b { flex: 0 1 auto; min-width: 0; }
+.tp-name small { color: var(--ink-soft); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1 1 0; min-width: 0; } /* the provider only gets the room the name leaves */
 .tp-caps { display: flex; gap: 2px; color: var(--team); }
 .cap { width: 19px; height: 19px; opacity: 0.28; }
 .cap.on { opacity: 1; }
@@ -275,9 +316,15 @@ body[data-view="lobby"] #stage, body[data-view="lobby"] #overlay { visibility: h
 .who { min-width: 0; }
 .l1 { display: flex; align-items: center; gap: 4px; height: 16px; }
 .aid { font-size: 13.5px; color: var(--team-dark); }
+/* an agent with a name of its own (a guest): the name leads and may shorten; the id stays whole beside it */
+.aname { font-size: 13.5px; color: var(--team-dark); flex: 0 1 auto; min-width: 2.2em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.aid.sub { flex: none; font-size: 10px; font-weight: 800; padding: 0 4px; border-radius: 5px; background: var(--team-soft); line-height: 14px; }
+.badges .kind { color: var(--ink-soft); }
+/* its own picture: shown whole in the round frame, not cropped like a character portrait */
+.face.own img, .faces img.own, .wr-seat img.own { transform: none; object-position: 50% 50%; }
 .badges { display: inline-flex; gap: 1px; color: var(--team); }
 .badges .ic { width: 11px; height: 11px; }
-.amodel { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 9.5px; font-weight: 700; color: var(--ink-soft); letter-spacing: -0.01em; }
+.amodel { flex: 1 1 0; min-width: 0; /* takes only the room the name, id and badges leave, so a name is never cut while this still shows */ overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 9.5px; font-weight: 700; color: var(--ink-soft); letter-spacing: -0.01em; }
 .fbadge { display: none; align-items: center; padding: 0 5px; height: 15px; border-radius: 999px; background: var(--team); color: #fff; }
 .fbadge .ic { width: 11px; height: 11px; }
 .agent.carrier .fbadge { display: inline-flex; animation: bump 0.4s; }
@@ -297,6 +344,7 @@ body[data-view="lobby"] #stage, body[data-view="lobby"] #overlay { visibility: h
 .l3 { display: flex; align-items: center; gap: 7px; font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums; height: 15px; }
 .l3 .ic { width: 12px; height: 12px; vertical-align: -2px; }
 .l3 .none { opacity: 0.4; }
+.l3 .pet, .l3 .moc { flex: none; white-space: nowrap; } /* a long action or error must not squeeze the counts onto two lines */
 .act { margin-left: auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: right; color: var(--ink); }
 .act em { font-style: normal; font-weight: 600; color: var(--bad); margin-left: 4px; }
 .act.ghost { color: var(--ink-faint); font-weight: 600; }
@@ -434,6 +482,54 @@ body[data-view="lobby"] #stage, body[data-view="lobby"] #overlay { visibility: h
 .banner.big .btext span { font-size: 13.5px; }
 .bpetal { position: absolute; top: 50%; left: calc(8% + var(--i) * 21%); width: 9px; height: 7px; border-radius: 80% 10% 80% 10%; background: #ff9ec4; opacity: 0; animation: bpetal 1.2s ease-out calc(var(--i) * 70ms + 0.1s) both; pointer-events: none; }
 
+/* ============================== waiting room (a match with open seats, before it starts) ============================== */
+
+.vcard.wroom { width: min(760px, 94vw); text-align: left; }
+.vcard.wroom h2 { text-align: center; }
+.vcard.wroom .wr-count { text-align: center; margin: 2px auto 12px; max-width: 56ch; }
+.vcard.wroom h3 { margin: 14px 0 5px; font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.07em; color: var(--ink-soft); }
+.wr-teams { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.wr-teams[data-n="1"] { grid-template-columns: minmax(0, 1fr); }
+.vcard.wroom.wide { width: min(1010px, 95vw); }
+.wr-teams[data-n="3"] { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.wr-teams[data-n="4"] { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.wr-teams[data-n="1"] .wr-team { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 10px; }
+.wr-teams[data-n="1"] .wr-thead { grid-column: 1 / -1; }
+.wr-team { border: 1px solid var(--line); border-top: 5px solid var(--team); border-radius: 16px; padding: 9px 11px 10px; background: #fff; min-width: 0; }
+.wr-thead { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.wr-thead b { font-size: 16px; color: var(--team-dark); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wr-thead small { color: var(--ink-soft); margin-left: auto; white-space: nowrap; }
+.wr-seat { display: flex; align-items: center; gap: 10px; padding: 6px 8px; margin-top: 5px; border-radius: 12px; min-width: 0; }
+.wr-seat.taken { background: var(--team-soft); }
+.wr-seat.free { border: 1.5px dashed var(--team); color: var(--ink-soft); }
+.wr-seat.model { border: 1.5px solid var(--team-soft); } /* the model that leads a team whose partner seat is open */
+.wr-who small code { font: 700 11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: var(--team-dark); background: var(--team-soft); padding: 0 4px; border-radius: 4px; }
+.wr-seat img, .wr-hole { flex: none; width: 44px; height: 44px; border-radius: 50%; }
+.wr-seat img { object-fit: cover; background: #fff; border: 2.5px solid var(--team); }
+.wr-hole { display: grid; place-items: center; border: 2px dashed var(--team); color: var(--team); animation: pulse 1.6s infinite; }
+.wr-hole .ic { width: 22px; height: 22px; }
+.wr-who { min-width: 0; }
+.wr-who b { display: block; font-size: 15px; line-height: 1.2; color: var(--team-dark); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wr-who b .ic { width: 12px; height: 12px; vertical-align: -1px; color: var(--team); }
+.wr-seat.free .wr-who b { color: var(--ink-soft); font-weight: 700; }
+.wr-who small { display: block; color: var(--ink-soft); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wr-seat.joined { animation: seatIn 0.55s cubic-bezier(0.2, 1.4, 0.4, 1) both; }
+@keyframes seatIn { from { transform: scale(0.9); box-shadow: 0 0 0 0 var(--team); } 60% { box-shadow: 0 0 0 6px transparent; } to { transform: none; box-shadow: 0 0 0 0 transparent; } }
+.wr-models { display: flex; flex-wrap: wrap; gap: 6px; }
+.wr-cmd { display: flex; align-items: stretch; gap: 8px; }
+.wr-cmd code { flex: 1; min-width: 0; padding: 9px 12px; border-radius: 12px; background: #3f2a3a; color: #ffeef5; font: 600 13px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; overflow-x: auto; white-space: nowrap; user-select: all; }
+.wr-copy { flex: none; padding: 6px 14px; }
+.wr-copy .ic { width: 15px; height: 15px; }
+.wr-how { margin: 7px 0 8px; font-size: 12.5px; line-height: 1.4; }
+.wr-avatars { display: flex; flex-wrap: wrap; gap: 8px; }
+.wr-av { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px 3px 3px; border-radius: 999px; background: var(--pink-soft); }
+.wr-av img { width: 30px; height: 30px; border-radius: 50%; object-fit: cover; background: #fff; }
+.wr-av code { font: 700 12px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: var(--ink); }
+.vcard.wroom .vfoot { margin-top: 16px; }
+.vcard.wroom .wr-note { flex: 1; text-align: right; font-size: 12px; }
+@media (max-width: 900px) { .wr-teams[data-n="3"], .wr-teams[data-n="4"] { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 620px) { .wr-teams, .wr-teams[data-n="3"], .wr-teams[data-n="4"], .wr-teams[data-n="1"] .wr-team { grid-template-columns: minmax(0, 1fr); } }
+
 /* ============================== world overlay: plates and floating text ============================== */
 
 .plate {
@@ -442,6 +538,11 @@ body[data-view="lobby"] #stage, body[data-view="lobby"] #overlay { visibility: h
   font-size: 10px; line-height: 13px; font-weight: 800; color: var(--team-dark); will-change: transform; white-space: nowrap;
 }
 .plate .pid .ic { width: 8px; height: 8px; margin-left: 1px; vertical-align: 0; color: var(--team); }
+/* an agent with a name of its own: the name leads, the id follows smaller; its own picture sits in front */
+.plate.named { max-width: 150px; }
+.plate .pname { max-width: 84px; overflow: hidden; text-overflow: ellipsis; }
+.plate.named .pid { font-size: 8.5px; opacity: 0.8; margin-left: 1px; }
+.plate .ppic { width: 16px; height: 16px; margin: 1px 1px 0 -2px; border-radius: 50%; object-fit: cover; background: var(--team-soft); border: 1.5px solid var(--team); flex: none; }
 .plate .pid .ic-runner { width: 9px; height: 9px; vertical-align: -1px; }
 .role .ic { width: 11px; height: 11px; vertical-align: -1.5px; }
 .plate .pst { font-size: 9px; font-weight: 700; color: var(--ink); }
@@ -535,6 +636,18 @@ body[data-view="lobby"] #stage, body[data-view="lobby"] #overlay { visibility: h
 .vfoot { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 16px; }
 .vfoot .dim { margin-right: auto; font-size: 12px; }
 .intro-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 12px; }
+/* five to eight teams: two rows of small cards */
+.vcard.intro.many { max-width: min(1260px, 97vw); }
+.vcard.intro.many .intro-row { grid-template-columns: repeat(var(--cols, 4), minmax(0, 1fr)); gap: 9px; }
+.vcard.intro.many .draft { padding: 8px 10px; }
+.vcard.intro.many .draft-head { flex-wrap: wrap; gap: 6px 8px; }
+.vcard.intro.many .draft-title b { font-size: 15px; }
+.vcard.intro.many .draft-title small { font-size: 11px; }
+.vcard.intro.many .draft p { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; font-size: 11.5px; }
+.vcard.intro.many .draft h3 { margin-top: 6px; }
+.vcard.intro.many .faces img { width: 36px; height: 36px; }
+.vcard.intro.many .models { font-size: 11.5px; margin: 6px 0 2px; }
+.vcard.intro.many .pick { font-size: 10.5px; padding: 2px 8px; }
 .vcard.intro.n3, .vcard.intro.n4 { max-width: min(1040px, 96vw); }
 .vcard.intro.n3 .draft, .vcard.intro.n4 .draft { padding: 9px 12px; }
 .vcard.intro.n3 .draft p, .vcard.intro.n4 .draft p { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
@@ -552,6 +665,8 @@ body[data-view="lobby"] #stage, body[data-view="lobby"] #overlay { visibility: h
 .models { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; margin: 10px 0 4px; font-size: 12.5px; }
 .models dt { font-weight: 800; color: var(--team-dark); }
 .models dd { margin: 0; color: var(--ink-soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.models dd .ic { width: 12px; height: 12px; vertical-align: -2px; }
+.models dt { max-width: 11em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .draft h3 { margin: 10px 0 2px; font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.07em; color: var(--ink-soft); }
 .draft p { margin: 0; font-size: 12.5px; line-height: 1.4; overflow-wrap: anywhere; }
 .draft-thought { font-style: italic; color: #6d3f5c; }
@@ -564,6 +679,10 @@ body[data-view="lobby"] #stage, body[data-view="lobby"] #overlay { visibility: h
 .standings { display: flex; flex-direction: column; gap: 5px; margin: 14px 0 4px; text-align: left; }
 .st-row { display: grid; grid-template-columns: 20px minmax(0, 1fr) calc(var(--need, 2) * 18px + 26px) 62px 74px 150px; gap: 12px; align-items: center; padding: 6px 12px 6px 10px; border-radius: 12px; border-left: 6px solid var(--team, transparent); background: var(--team-soft); font-size: 12.5px; font-variant-numeric: tabular-nums; }
 .st-row.won { box-shadow: inset 0 0 0 2px var(--team); }
+.standings.many { gap: 3px; margin: 10px 0 2px; }
+.standings.many .st-row { padding: 3px 12px 3px 10px; }
+.standings.many .st-name { display: flex; align-items: baseline; gap: 8px; }
+.standings.many .st-name b { flex: none; font-size: 14px; }
 .st-head { background: none; border-left-color: transparent; padding-top: 0; padding-bottom: 0; font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--ink-soft); }
 .st-rank { font-size: 17px; font-weight: 800; color: var(--team-dark); text-align: center; }
 .st-head .st-rank { font-size: 10px; color: var(--ink-soft); }
@@ -664,9 +783,10 @@ body[data-view="lobby"] #stage, body[data-view="lobby"] #overlay { visibility: h
   .flag-state .ftext { font-size: 12px; }
   .chip { display: none; }
 }
+@media (max-width: 1100px) { .vcard.intro.many .intro-row { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 900px) {
   .lobby-grid { grid-template-columns: 1fr; }
-  .intro-row { grid-template-columns: 1fr; }
+  .intro-row, .vcard.intro.many .intro-row { grid-template-columns: 1fr; }
 }
 @media (max-height: 760px) {
   .tpanel { padding: 5px 8px 6px; gap: 3px; }

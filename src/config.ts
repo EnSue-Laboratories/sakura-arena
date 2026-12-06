@@ -48,6 +48,9 @@ export const DEFAULT_CONFIG: GameConfig = {
   notesMaxLen: 400,
   briefingMaxLen: 600,
   chatWindow: 2,
+  layout: 'corners',
+  matchLog: true,
+  logMaxChars: 80_000,
 };
 
 /** Which API a model is called through. */
@@ -69,8 +72,13 @@ export interface TeamRoster {
   small: string;
   /** Viewer characters for [leader, partner]. */
   characters: [string, string];
-  /** How much hidden reasoning to ask for (OpenRouter models only). Default 'low'. */
-  reasoning?: 'minimal' | 'low' | 'medium' | 'high';
+  /** How much hidden reasoning to ask for (OpenRouter models only). Default 'low'; 'off' switches it off where the model allows. */
+  reasoning?: 'off' | 'minimal' | 'low' | 'medium' | 'high';
+  /** Reply token limit, hidden reasoning included. Raise it for models that reason at length. Default 2500. */
+  maxTokens?: number;
+  /** Ask for the notes before the action in each reply. A model with no hidden reasoning otherwise commits
+   *  to a move before it has thought at all (it walked into ponds its own notes had just warned about). */
+  planFirst?: boolean;
 }
 
 export interface Preset {
@@ -88,8 +96,10 @@ const gemini = (flagship: string, small: string): TeamRoster =>
   // Gemini spends several times more hidden reasoning than the others at the same setting, which made it slow and costly.
   ({ key: 'gemini', name: 'Gemini', provider: 'Google', tag: 'M', color: 'blue', api: 'openrouter', flagship, small, characters: ['gemini', 'gemini_s'], reasoning: 'minimal' });
 // DeepSeek is on OpenRouter but is reached with a second OpenRouter key (see OPENROUTER_KEYS).
+// With reasoning on it thinks for 2,000 to 4,000 hidden tokens a move whatever effort is asked for:
+// 25 seconds a tick, and replies cut off at the token limit. With reasoning off it answers in 1 to 3 seconds.
 const deepseek = (flagship: string, small: string): TeamRoster =>
-  ({ key: 'deepseek', name: 'DeepSeek', provider: 'DeepSeek', tag: 'D', color: 'indigo', api: 'openrouter_deepseek', flagship, small, characters: ['deepseek', 'deepseek_s'], reasoning: 'minimal' });
+  ({ key: 'deepseek', name: 'DeepSeek', provider: 'DeepSeek', tag: 'D', color: 'indigo', api: 'openrouter_deepseek', flagship, small, characters: ['deepseek', 'deepseek_s'], reasoning: 'off', planFirst: true });
 // Agnes is not on OpenRouter; it is called through its own OpenAI-compatible endpoint.
 const agnes: TeamRoster =
   { key: 'agnes', name: 'Agnes', provider: 'Agnes AI', tag: 'A', color: 'purple', api: 'agnes', flagship: 'agnes-3.0-flash', small: 'agnes-3.0-flash', characters: ['agnes', 'agnes_s'] };

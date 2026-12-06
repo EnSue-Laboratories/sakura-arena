@@ -17,6 +17,7 @@ const { values } = parseArgs({
     'max-cost': { type: 'string', default: '3' },
     'max-ticks': { type: 'string' },
     pick: { type: 'string', multiple: true },
+    'no-log': { type: 'boolean', default: false },
     quiet: { type: 'boolean', default: false },
     help: { type: 'boolean', default: false },
   },
@@ -26,12 +27,13 @@ if (values.help) {
   const p = PRESETS[DEFAULT_PRESET];
   console.log(`Usage: node src/cli.ts [options]
   --preset <name>    ${Object.keys(PRESETS).join(' | ')} (default ${DEFAULT_PRESET})
-  --teams <a,b,..>   2 to 4 of: ${p.teams.map(t => t.key).join(', ')} (default ${p.defaultTeams.join(',')})
+  --teams <a,b,..>   2 or more of: ${p.teams.map(t => t.key).join(', ')} (default ${p.defaultTeams.join(',')})
   --seed <n>         map, seating and dice seed (default random)
   --mock             scripted bots, no API calls
   --max-cost <usd>   stop the match when model spend reaches this (default 3)
   --max-ticks <n>    stop after n ticks and decide the match as it stands
   --pick <team=p>    fix a team's partner (twin or runner); its leader still writes the briefing, e.g. --pick agnes=runner (repeatable)
+  --no-log           do not give model agents a log of the match so far (the older, forgetful mode)
   --quiet            only print the result`);
   process.exit(0);
 }
@@ -53,6 +55,7 @@ const replay = await runMatch({
   maxCostUsd: Number(values['max-cost']),
   maxTicks: values['max-ticks'] ? Number(values['max-ticks']) : undefined,
   picks,
+  config: values['no-log'] ? { matchLog: false } : undefined,
   onHeader: h => {
     log(`Match ${h.id}  seed ${h.seed}`);
     for (const t of h.teams) {
@@ -84,6 +87,7 @@ console.log(`Replay: replays/${replay.id}.json`);
 if (!replay.mock) {
   console.log(`Cost: $${replay.usage.costUsd.toFixed(4)} over ${replay.usage.calls} calls`);
   for (const [model, u] of Object.entries(replay.usage.byModel)) {
-    console.log(`  ${model}: ${u.calls} calls, ${u.promptTokens} in / ${u.completionTokens} out, $${u.costUsd.toFixed(4)}`);
+    const cached = u.promptTokens ? ` (${Math.round(((u.cachedTokens ?? 0) / u.promptTokens) * 100)}% read from cache)` : '';
+    console.log(`  ${model}: ${u.calls} calls, ${u.promptTokens} in${cached} / ${u.completionTokens} out, $${u.costUsd.toFixed(4)}`);
   }
 }

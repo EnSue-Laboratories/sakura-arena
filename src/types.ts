@@ -1,11 +1,13 @@
-// Sakura Arena — shared data contract (version 3: capture the flag, 2-4 teams).
+// Sakura Arena — shared data contract (version 3: capture the flag, 2-8 teams).
 // Engine state, actions, events and the replay format the viewer consumes.
 // Types only: this file has no runtime code. The viewer session builds
 // against this file; change it only together with a note to that session.
 
 export type Dir = 'N' | 'S' | 'E' | 'W';
 /** A team is identified by the corner its base sits in. */
-export type TeamId = 'nw' | 'ne' | 'se' | 'sw';
+/** Where a team's base stands. Matches of 2 to 4 teams use the four corners; matches of 5 to 8 use
+ *  the eight sites of the ring map, named by compass point. */
+export type TeamId = 'nw' | 'ne' | 'se' | 'sw' | 'nne' | 'ene' | 'ese' | 'sse' | 'ssw' | 'wsw' | 'wnw' | 'nnw';
 export type Role = 'leader' | 'partner';
 export type XY = [number, number];
 
@@ -40,6 +42,9 @@ export type Tile = '.' | 'P' | 'L' | 'b' | 't' | '#' | '~' | '=' | 'G' | 'B' | '
 
 export interface GameConfig {
   size: number;
+  /** 'corners': a base in each corner, for 2 to 4 teams. 'ring': eight base sites around a larger map
+   *  (size 21 or more), for 5 to 8 teams. Replays from before this field existed are 'corners'. */
+  layout: 'corners' | 'ring';
   maxHp: number;
   bonkDamage: number;
   shootDamage: number;
@@ -105,6 +110,10 @@ export interface GameConfig {
   briefingMaxLen: number;
   /** Chat stays in an agent's inbox for this many ticks. */
   chatWindow: number;
+  /** Model agents are sent a log of the match so far, one line per earlier tick, as they lived it. */
+  matchLog: boolean;
+  /** Past this size the oldest quarter of an agent's log is dropped. */
+  logMaxChars: number;
 }
 
 /** Unused fields are ignored (see ActionType for which field each action reads). */
@@ -285,7 +294,8 @@ export interface Decision {
 }
 
 export interface DraftResult {
-  pick: 'twin' | 'runner';
+  /** 'guest': the partner seat was taken by an outside agent, so the leader had no choice to make. */
+  pick: 'twin' | 'runner' | 'guest';
   briefing: string;
   thought: string;
   error: string;
@@ -316,6 +326,12 @@ export interface AgentInfo {
   character: string;
   speed: number;
   startPetals: number;
+  /** What to call this agent on screen. A guest agent chooses its own; otherwise it is the id. Absent in older replays. */
+  name?: string;
+  /** 'model' an LLM called by the game; 'guest' an outside agent playing through an open seat; 'bot' a scripted bot. Absent in older replays. */
+  kind?: 'model' | 'guest' | 'bot';
+  /** A picture the guest supplied for itself, as a URL path on the game server (e.g. "/avatars/<file>.png"), or null. When set, show it instead of the character's portrait. */
+  avatarImage?: string | null;
 }
 
 /** State after a tick (frame 0 is the starting position, before any tick).
@@ -383,6 +399,8 @@ export interface UsageSummary {
     calls: number; costUsd: number; promptTokens: number; completionTokens: number;
     /** Of promptTokens, how many were read from the provider's prompt cache (billed at a fraction). */
     cachedTokens?: number;
+    /** Of promptTokens, how many were written to the prompt cache (some providers bill these above the normal rate). */
+    cacheWriteTokens?: number;
     /** Of completionTokens, how many were hidden reasoning. */
     reasoningTokens?: number;
   }>;
@@ -396,7 +414,7 @@ export interface ReplayHeader {
   preset: string;
   mock: boolean;
   config: GameConfig;
-  /** 2 to 4 teams, in seat order. */
+  /** 2 to 8 teams, in seat order. */
   teams: TeamInfo[];
   /** Two per team, leader then partner, in the same team order. */
   agents: AgentInfo[];

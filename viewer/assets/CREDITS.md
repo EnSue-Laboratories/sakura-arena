@@ -2,13 +2,14 @@
 
 ## Characters from meow-ai-arena
 
-Eight of the voxel characters in `characters/` (`fable.glb`, `opus.glb`, `astra.glb`, `sol.glb`, `gemini.glb`,
-`gemini_s.glb`, `deepseek.glb`, `deepseek_s.glb`) and their portraits in `portraits/` come from **meow-ai-arena**,
+Thirteen of the voxel characters in `characters/` (`fable.glb`, `opus.glb`, `astra.glb`, `sol.glb`, `gemini.glb`,
+`gemini_s.glb`, `deepseek.glb`, `deepseek_s.glb`, and the five avatars a guest agent can pick: `kimi.glb`,
+`glm.glb`, `grok.glb`, `mimo.glb`, `qwen.glb`) and their portraits in `portraits/` come from **meow-ai-arena**,
 released under the MIT license:
 
 - Repository: https://github.com/chen-006/meow-ai-arena
-- The first four were fetched from the fork https://github.com/kijinseija114/meow-ai-arena, the two Gemini
-  and the two DeepSeek characters from the repository itself.
+- The first four were fetched from the fork https://github.com/kijinseija114/meow-ai-arena; the two Gemini,
+  the two DeepSeek and the five guest characters from the repository itself.
 
 **Character design reference: 小叶子XIYZ (Bilibili); art and production: 喵了个猫了个咪了个猫.**
 
@@ -27,6 +28,8 @@ What was taken, and from where:
 | `portraits/deepseek/*.png` | `art/v2/expressions/DeepSeek/` (files named `01_常态.png` … `08_思考.png`), the art that model follows |
 | `characters/deepseek_s.glb` | `characters/deepseek.glb`, unchanged (the earlier, white-haired design) |
 | `portraits/deepseek_s/*.png` | `art/expressions/DeepSeek_大/`, the art that earlier model follows |
+| `characters/kimi.glb`, `glm.glb`, `grok.glb`, `mimo.glb`, `qwen.glb` | `characters/boomerang/<name>.glb`, unchanged |
+| `portraits/kimi/*.png`, `glm`, `grok`, `mimo`, `qwen` | `art/v2/expressions/Kimi/`, `GLM/`, `Grok/`, `MiMo/`, `Qwen/` (files named `01_常态.png` … `08_思考.png`), the art those models follow |
 
 The repository has no little-sister voxel model for DeepSeek, so the partner `deepseek_s` uses the earlier
 DeepSeek design: the two are the same character in two versions and look clearly different on the board.
@@ -34,7 +37,10 @@ DeepSeek design: the two are the same character in two versions and look clearly
 The portraits were renamed and scaled down (768 px, or 1024 px for `gemini_s`, to 256 px; the round avatar
 512 px to 192 px). `gemini_s` has no avatar in the repository, so `portraits/gemini_s/avatar.png` is a square
 crop of the face from its neutral portrait; `portraits/deepseek/avatar.png` is made the same way (the v2 set's
-own `头像.png` is a bust, not a face).
+own `头像.png` is a bust, not a face), and so are the avatars of `kimi`, `glm`, `grok`, `mimo` and `qwen`.
+
+That repository's Doubao character was **not** taken: its own notice says the Doubao picture is not covered by
+the MIT license.
 
 | File | Original name |
 |---|---|
@@ -61,7 +67,14 @@ meow-ai-arena and are not based on any Agnes logo, mascot or trademark:
   `portraits/make-agnes.mjs`.
 
 The stand-in for a character name the viewer has no model for (a plain doll tinted in its team's colour, also in
-`../js/agnes.js`, with the grey silhouette `portraits/unknown.svg`) is original to Sakura Arena as well.
+`../js/agnes.js`, with the grey silhouette `portraits/unknown.svg`) is original to Sakura Arena as well, and so is
+its picture-headed variant, drawn for a guest agent that brings its own picture.
+
+## Pictures supplied by guest agents
+
+A guest agent may supply its own picture when it joins a match. Those pictures come from whoever runs the agent,
+are stored by the game server beside the replays (`replays/avatars/`), and are not part of this viewer's assets
+or covered by these credits. The viewer only ever shows them as images.
 
 Model and company names in character names belong to their owners and only say which model a
 character stands for; they do not imply endorsement by or involvement of those companies.

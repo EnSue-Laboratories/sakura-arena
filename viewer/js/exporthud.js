@@ -1,4 +1,4 @@
-// The HUD as the video export draws it. HTML is not part of a WebGL capture,
+// The HUD as the video export draws it. With 5 to 8 teams the panels stand in a column down each side, scaled to fit. HTML is not part of a WebGL capture,
 // so this paints the essentials onto the recording canvas with the 2D API:
 // a panel per team in its corner, the centre bar (tick, captures, flag and
 // fuse, overtime), public chat, callouts, name plates, base / gate / flag
@@ -9,7 +9,7 @@
 import * as THREE from 'three';
 import { svg, ICON_NAMES } from './icons.js';
 import { describeAction, agentStatus, flagWords, standingRows, isAudience, ACT_ICON, DIR, STATUS_ICON } from './hud.js';
-import { teamColor, fmtCost, shortModel, clamp, ease } from './util.js';
+import { teamColor, fmtCost, clamp, ease, agentName, isNamed, agentKind, agentModel, KIND_ICON } from './util.js';
 
 const W = 1920, H = 1080;
 const C = {
@@ -19,13 +19,24 @@ const C = {
 };
 const EXPRESSIONS = ['neutral', 'happy', 'angry', 'shocked', 'sad', 'smug', 'thinking', 'avatar'];
 const PW = 350, TOP = 96, EDGE = 20, BAR_H = 64, AGENT_H = 70, THOUGHT_H = 24, CHAT_H = 50;
+const PGAP = 8; // between stacked panels
 const STATUS_COL = { 'in pond': ['#136f9e', '#d7f0fb'], hidden: ['#2c7a35', '#dcf3d8'], out: ['#6f5568', '#ece3ea'], back: ['#6f5568', '#ece3ea'] };
 
 const loadImage = url => new Promise((ok, fail) => { const im = new Image(); im.onload = () => ok(im); im.onerror = () => fail(new Error(`could not load ${url}`)); im.src = url; });
 
 export class ExportHud {
   /** Screen margins the HUD covers, for the camera fit (in output pixels). */
-  static insets(scale) { return { top: TOP * scale, bottom: (BAR_H + EDGE + 18) * scale, left: (PW + 34) * scale, right: (PW + 34) * scale }; }
+  insets(scale) {
+    const side = (PW * this.panelScale() + 34) * scale;
+    return { top: TOP * scale, bottom: (BAR_H + EDGE + 18) * scale, left: side, right: side };
+  }
+
+  /** Five to eight teams: how much the stacked panels shrink so that the taller column fits the frame. */
+  panelScale() {
+    if (!this.many) return 1;
+    const c = this.hud.columns, n = Math.max(1, c?.west.length ?? 4, c?.east.length ?? 4);
+    return Math.min(1, (H - TOP - EDGE - (n - 1) * PGAP) / (n * this.panelH));
+  }
 
   constructor({ header, match, world, hud, width }) {
     this.header = header; this.cfg = header.config; this.m = match; this.w = world; this.hud = hud;
@@ -36,7 +47,8 @@ export class ExportHud {
     this.agentById = Object.fromEntries(header.agents.map(a => [a.id, a]));
     this.st = Object.fromEntries(header.agents.map(a => [a.id, { hp: header.config.maxHp, petals: 0, mochi: 0, alive: true, status: { key: '', text: '' }, carrier: false, stranded: false, act: null, thought: '', base: 'neutral', expr: null, exprUntil: 0 }]));
     this.ts = Object.fromEntries(header.teams.map(t => [t.id, { score: 0, hp: header.config.baseHp ?? 0, maxHp: header.config.baseHp ?? 1, standing: true, out: false, chat: null, collected: null, scoredAt: -9, hitAt: -9 }]));
-    this.thoughts = match.hasThoughts;
+    this.many = header.teams.length > 4;
+    this.thoughts = match.hasThoughts && !this.many; // stacked panels have no room for the bots' captions
     this.panelH = 12 + 40 + 28 + 2 * (AGENT_H + (this.thoughts ? THOUGHT_H : 0)) + CHAT_H + 14;
     this.publicMsg = null;
     this.flag = { carrier: null, home: true, gone: false, heat: 0, heatTeam: null, idle: 0 };
@@ -54,6 +66,11 @@ export class ExportHud {
       const markup = svg(name).replace('<svg ', '<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" ');
       jobs.push(loadImage(`data:image/svg+xml;charset=utf-8,${encodeURIComponent(markup)}`).then(im => this.icons.set(name, im)));
     }
+    // A guest's own picture that cannot be loaded must not stop the export: that agent falls back to its character's portraits.
+    await Promise.all(this.agents.map(a => {
+      const own = this.hud.ownPic(a.id);
+      return own ? loadImage(own).then(im => this.images.set(own, im), () => this.hud.noPic.add(a.id)) : null;
+    }));
     for (const a of this.agents) for (const e of EXPRESSIONS) {
       const url = this.hud.portrait(a.id, e);
       if (!this.images.has(url)) { this.images.set(url, null); jobs.push(loadImage(url).then(im => this.images.set(url, im))); }
@@ -227,13 +244,15 @@ export class ExportHud {
   }
 
   face(ctx, id, expr, cx, cy, r, c, { gray = false, avatar = false } = {}) {
-    const im = this.images.get(this.hud.portrait(id, avatar ? 'avatar' : expr));
+    const own = this.hud.ownPic(id); // its own picture is shown whole (centre crop), whatever the expression
+    const im = this.images.get(own ?? this.hud.portrait(id, avatar ? 'avatar' : expr));
     ctx.save();
     ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.fillStyle = c.soft; ctx.fill();
     ctx.clip();
     if (im) {
       if (gray) ctx.filter = 'grayscale(0.75)';
-      if (avatar) ctx.drawImage(im, cx - r, cy - r, r * 2, r * 2);
+      if (own) { const side = Math.min(im.width, im.height); ctx.drawImage(im, (im.width - side) / 2, (im.height - side) / 2, side, side, cx - r, cy - r, r * 2, r * 2); }
+      else if (avatar) ctx.drawImage(im, cx - r, cy - r, r * 2, r * 2);
       else { const sw = im.width / 1.5; ctx.drawImage(im, (im.width - sw) / 2, im.height * 0.1, sw, sw, cx - r, cy - r, r * 2, r * 2); } // same crop as the cards
     }
     ctx.restore();
@@ -344,6 +363,10 @@ export class ExportHud {
     this.f(ctx, 16, 800); const otW = otText ? ctx.measureText(otText).width + (this.ot.on ? 52 : 34) : 0;
     const w = 28 + 44 + tickW + 22 + scoreW + 22 + 40 + textW + extraW + fuseW + (otW ? otW + 16 : 0) + 28;
     const x0 = (W - w) / 2, y0 = 16, cy = y0 + BAR_H / 2;
+    // eight score chips with a fuse and overtime can outgrow the space between the brand and the cost: shrink the bar to fit
+    const room = W - 2 * (EDGE + 232 + 24), squeeze = Math.min(1, room / w);
+    ctx.save();
+    if (squeeze < 1) { ctx.translate(W / 2, cy); ctx.scale(squeeze, squeeze); ctx.translate(-W / 2, -cy); }
     this.panel(ctx, x0, y0, w, BAR_H, BAR_H / 2, this.ot.on ? { stroke: C.bad, lineWidth: 3 } : {});
     let x = x0 + 28;
     this.f(ctx, 13, 800); ctx.fillStyle = C.soft; ctx.textAlign = 'left'; ctx.fillText('TICK', x, cy + 2); x += 44;
@@ -385,15 +408,26 @@ export class ExportHud {
         this.f(ctx, 16, 800); ctx.fillStyle = C.warn; ctx.textAlign = 'left'; ctx.fillText(otText, x + 24, cy + 1);
       }
     }
+    ctx.restore();
   }
 
   /** A team's panel, in the screen corner that matches its corner of the map. */
   drawPanel(ctx, id) {
     const t = this.teams[id], ts = this.ts[id], c = t.c, now = this.w.time;
-    const h = this.panelH, top = id === 'nw' || id === 'ne';
-    const x = id === 'nw' || id === 'sw' ? EDGE : W - EDGE - PW;
-    const y = top ? TOP : H - EDGE - h;
+    const h = this.panelH;
+    let top = id === 'nw' || id === 'ne', k = 1;
+    let x = id === 'nw' || id === 'sw' ? EDGE : W - EDGE - PW;
+    let y = top ? TOP : H - EDGE - h;
+    if (this.many) {
+      // a column down each side, in the order the live HUD uses (by where the bases stand)
+      const c = this.hud.columns, east = !!c?.east.includes(id), row = (east ? c?.east : c?.west)?.indexOf(id) ?? -1;
+      if (row < 0) return;
+      k = this.panelScale(); top = true;
+      x = (east ? W - EDGE - PW * k : EDGE) / k;
+      y = (TOP + row * (h * k + PGAP)) / k;
+    }
     ctx.save();
+    if (k !== 1) ctx.scale(k, k);
     if (ts.out) ctx.globalAlpha = 0.72;
     const flash = clamp(1 - (now - ts.scoredAt) / 0.9);
     if (flash > 0) { ctx.beginPath(); ctx.roundRect(x - 8 * flash, y - 8 * flash, PW + 16 * flash, h + 16 * flash, 24); ctx.fillStyle = c.main; ctx.globalAlpha = flash * 0.8; ctx.fill(); ctx.globalAlpha = ts.out ? 0.72 : 1; }
@@ -455,8 +489,9 @@ export class ExportHud {
       lines.forEach((ln, k) => ctx.fillText(ln, x + 44 + (k === 0 ? aw + 6 : 0), my + 14 + k * 18));
     } else {
       this.f(ctx, 15, 800); ctx.fillStyle = (this.teams[msg.team]?.c ?? c).dark; ctx.textAlign = 'left';
-      ctx.fillText(msg.from, x + 44, my + 14);
-      const fw = ctx.measureText(msg.from).width;
+      const from = this.fit(ctx, this.hud.label(msg.from), 150);
+      ctx.fillText(from, x + 44, my + 14);
+      const fw = ctx.measureText(from).width;
       this.f(ctx, 14.5, 500); ctx.fillStyle = C.ink;
       const lines = this.wrap(ctx, msg.text, PW - 24 - 44 - 8, 2, fw + 8);
       lines.forEach((ln, k) => ctx.fillText(ln, x + 44 + (k === 0 ? fw + 8 : 0), my + 14 + k * 18));
@@ -477,10 +512,20 @@ export class ExportHud {
     const expr = st.expr && this.w.time < st.exprUntil ? st.expr : st.base;
     this.face(ctx, a.id, expr, x + 44, y + 33, 27, st.stranded ? { ...c, main: C.water } : c, { gray: !st.alive });
     const tx = x + 82, right = x + PW - 14;
-    this.f(ctx, 20, 800); ctx.fillStyle = c.dark; ctx.textAlign = 'left'; ctx.fillText(a.id, tx, y + 13);
-    let rx = tx + ctx.measureText(a.id).width + 6;
+    let rx = tx;
+    this.f(ctx, 20, 800); ctx.fillStyle = c.dark; ctx.textAlign = 'left';
+    if (isNamed(a)) { // the name a guest chose leads; its id follows on a small chip
+      const nm = this.fit(ctx, agentName(a), 132);
+      ctx.fillText(nm, rx, y + 13); rx += ctx.measureText(nm).width + 6;
+      this.f(ctx, 13, 800);
+      const iw = ctx.measureText(a.id).width + 10;
+      ctx.fillStyle = c.soft; ctx.beginPath(); ctx.roundRect(rx, y + 3, iw, 20, 6); ctx.fill();
+      ctx.fillStyle = c.dark; ctx.fillText(a.id, rx + 5, y + 14); rx += iw + 5;
+    } else { ctx.fillText(a.id, rx, y + 13); rx += ctx.measureText(a.id).width + 6; }
     if (a.role === 'leader') { this.icon(ctx, 'star', c.main, rx, y + 5, 15); rx += 17; }
     if (a.speed > 1) { this.icon(ctx, 'runner', c.main, rx, y + 4, 17); rx += 19; }
+    const kind = KIND_ICON[agentKind(a)];
+    if (kind) { this.icon(ctx, kind[0], C.soft, rx, y + 5, 15); rx += 18; }
     if (st.carrier) { ctx.fillStyle = c.main; ctx.beginPath(); ctx.roundRect(rx + 2, y + 3, 30, 20, 10); ctx.fill(); this.icon(ctx, 'flag', '#fff', rx + 9, y + 5, 16); rx += 36; }
     let free = right;
     if (st.status.key) {
@@ -488,7 +533,7 @@ export class ExportHud {
       free -= this.pill(ctx, st.status.text, right, y + 3, { fg, bg, align: 'right', iconName: STATUS_ICON[st.status.key], size: 13, h: 21 }) + 6;
     }
     // which model this agent is
-    if (free - rx > 44) { this.f(ctx, 13, 700); ctx.fillStyle = C.soft; ctx.textAlign = 'left'; ctx.fillText(this.fit(ctx, shortModel(a.model), free - rx - 2), rx + 2, y + 14); }
+    if (free - rx > 44) { this.f(ctx, 13, 700); ctx.fillStyle = C.soft; ctx.textAlign = 'left'; ctx.fillText(this.fit(ctx, agentModel(a), free - rx - 2), rx + 2, y + 14); }
     // HP
     const bw = right - tx, v = clamp(st.hp / max);
     ctx.fillStyle = '#f6dfe8'; ctx.beginPath(); ctx.roundRect(tx, y + 27, bw, 15, 7.5); ctx.fill();
@@ -537,8 +582,9 @@ export class ExportHud {
       const mc = this.teams[msg.team]?.c ?? teamColor();
       this.face(ctx, msg.from, 'neutral', px + 22, y + BAR_H / 2, 22, mc, { avatar: true });
       this.f(ctx, 20, 800); ctx.fillStyle = mc.dark; ctx.textAlign = 'left';
-      ctx.fillText(msg.from, px + 54, y + BAR_H / 2 + 1);
-      tx = px + 54 + ctx.measureText(msg.from).width + 12;
+      const from = this.hud.label(msg.from);
+      ctx.fillText(from, px + 54, y + BAR_H / 2 + 1);
+      tx = px + 54 + ctx.measureText(from).width + 12;
       if (msg.ghost) { this.icon(ctx, 'ghost', mc.dark, tx - 6, y + BAR_H / 2 - 9, 18); tx += 18; }
     }
     this.f(ctx, 14, 600); ctx.fillStyle = C.faint; ctx.textAlign = 'right';
@@ -594,12 +640,18 @@ export class ExportHud {
       const state = this.w.plateState(ch);
       const label = state === 'water' ? 'in pond' : state === 'hidden' ? 'hidden' : '';
       const sic = { water: 'drop', hidden: 'leaf' }[state] ?? '';
+      // a named agent's plate leads with its name (and its own picture, if it brought one); the id follows smaller
+      const named = isNamed(a), own = this.hud.ownPic(a.id), pic = own ? this.images.get(own) : null;
       this.f(ctx, 15, 800);
+      const nameStr = named ? this.fit(ctx, agentName(a), 124) : '';
+      const nameW = named ? ctx.measureText(nameStr).width + 5 : 0;
+      this.f(ctx, named ? 12 : 15, 800);
       const idW = ctx.measureText(a.id).width;
       this.f(ctx, 12, 700);
       const labW = label ? ctx.measureText(label).width + 4 : 0;
       const flagW = ch.hasFlag ? 24 : 0;
-      const inner = idW + (a.role === 'leader' ? 13 : 0) + (a.speed > 1 ? 15 : 0) + flagW + (sic ? 18 : 0) + labW;
+      const picW = pic ? 23 : 0;
+      const inner = picW + nameW + idW + (a.role === 'leader' ? 13 : 0) + (a.speed > 1 ? 15 : 0) + flagW + (sic ? 18 : 0) + labW;
       const w = Math.max(50, inner + 14), h = 30;
       const sy = ch.hasFlag ? sy0 + h : sy0;
       const x = sx - w / 2, y = sy - h;
@@ -608,7 +660,16 @@ export class ExportHud {
       if (ch.hasFlag) { ctx.beginPath(); ctx.roundRect(x - 3, y - 3, w + 6, h + 6, 12); ctx.fillStyle = c.main; ctx.fill(); }
       this.panel(ctx, x, y, w, h, 9, { fill: state === 'water' ? '#e9f8ff' : 'rgba(255,255,255,0.94)', stroke: border, lineWidth: 2, shadow: false, dash: state === 'hidden' ? [5, 4] : null });
       let cx = sx - inner / 2;
-      this.f(ctx, 15, 800); ctx.fillStyle = c.dark; ctx.textAlign = 'left'; ctx.fillText(a.id, cx, y + 11); cx += idW + 2;
+      if (pic) {
+        const side = Math.min(pic.width, pic.height);
+        ctx.save(); ctx.beginPath(); ctx.arc(cx + 9, y + 11, 9, 0, Math.PI * 2); ctx.fillStyle = c.soft; ctx.fill(); ctx.clip();
+        ctx.drawImage(pic, (pic.width - side) / 2, (pic.height - side) / 2, side, side, cx, y + 2, 18, 18); ctx.restore();
+        ctx.beginPath(); ctx.arc(cx + 9, y + 11, 9, 0, Math.PI * 2); ctx.strokeStyle = c.main; ctx.lineWidth = 1.5; ctx.stroke();
+        cx += picW;
+      }
+      ctx.fillStyle = c.dark; ctx.textAlign = 'left';
+      if (named) { this.f(ctx, 15, 800); ctx.fillText(nameStr, cx, y + 11); cx += nameW; }
+      this.f(ctx, named ? 12 : 15, 800); ctx.fillText(a.id, cx, y + 11.5); cx += idW + 2;
       if (a.role === 'leader') { this.icon(ctx, 'star', c.main, cx, y + 5, 11); cx += 11; }
       if (a.speed > 1) { this.icon(ctx, 'runner', c.main, cx, y + 4, 13); cx += 13; }
       if (ch.hasFlag) { ctx.fillStyle = c.main; ctx.beginPath(); ctx.roundRect(cx + 3, y + 3, 19, 15, 7.5); ctx.fill(); this.icon(ctx, 'flag', '#fff', cx + 7, y + 5, 11); cx += 24; }

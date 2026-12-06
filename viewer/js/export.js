@@ -90,7 +90,7 @@ export class Exporter {
     let sink = null;
     try {
       await xhud.preload();
-      w.beginExport(width, height, ExportHud.insets(scale));
+      w.beginExport(width, height, xhud.insets(scale));
       sink = format.kind === 'webcodecs' ? await this._encoderSink(format, canvas, width, height) : await this._recorderSink(format, canvas);
 
       let n = 0;
